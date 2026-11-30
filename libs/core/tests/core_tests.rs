@@ -932,3 +932,282 @@ fn live_nbt_deploy_custom_app_and_uninstall_work_with_backup_and_sha256() {
         .to_string()
         .contains("refusing remote write outside"));
 }
+
+#[test]
+fn kdcan_serial_transport_kwp_and_ds2_with_kline_echo_stripping() {
+    use handos_core::{
+        DiagnosticFrame, Ds2Packet, KdcanFraming, KdcanProtocolMode, KdcanSerialTransport,
+        KwpPacket, Transport,
+    };
+    use std::io::{Read, Write};
+
+    struct MockWire {
+        buf: std::collections::VecDeque<u8>,
+        kline_echo: bool,
+        respond_ds2: bool,
+    }
+
+    impl Read for MockWire {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let n = out.len().min(self.buf.len());
+            for slot in out.iter_mut().take(n) {
+                *slot = self.buf.pop_front().unwrap();
+            }
+            Ok(n)
+        }
+    }
+
+    impl Write for MockWire {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            if self.kline_echo {
+                self.buf.extend(data);
+            }
+            if self.respond_ds2 {
+                let req = Ds2Packet::decode(data).unwrap();
+                let resp = Ds2Packet::new(req.address, vec![0xA0, 0x01, 0x02])
+                    .encode()
+                    .unwrap();
+                self.buf.extend(resp);
+            } else {
+                let req = KwpPacket::decode(data).unwrap();
+                let resp = KwpPacket {
+                    target: req.source,
+                    source: req.target,
+                    payload: vec![req.payload[0] + 0x40, 0x99],
+                }
+                .encode()
+                .unwrap();
+                self.buf.extend(resp);
+            }
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // 1. D-CAN KWP2000 (no half-duplex echo)
+    let mut dcan = KdcanSerialTransport::with_framing(
+        MockWire {
+            buf: std::collections::VecDeque::new(),
+            kline_echo: false,
+            respond_ds2: false,
+        },
+        KdcanProtocolMode::Dcan115200,
+        KdcanFraming::Kwp2000,
+        "usb://dcan",
+    );
+    let resp = dcan
+        .exchange(&DiagnosticFrame::diagnostic(0x72, vec![0x21, 0x01]))
+        .unwrap();
+    assert_eq!(resp.source, 0x72);
+    assert_eq!(resp.payload, vec![0x61, 0x99]);
+
+    // 2. K-Line DS2 (with half-duplex TX echo stripped automatically)
+    let mut kline = KdcanSerialTransport::with_framing(
+        MockWire {
+            buf: std::collections::VecDeque::new(),
+            kline_echo: true,
+            respond_ds2: true,
+        },
+        KdcanProtocolMode::Kline10400,
+        KdcanFraming::Ds2,
+        "usb://kline",
+    );
+    let ds2_resp = kline
+        .exchange(&DiagnosticFrame::diagnostic(0x00, vec![0x00]))
+        .unwrap();
+    assert_eq!(ds2_resp.source, 0x00);
+    assert_eq!(ds2_resp.payload, vec![0xA0, 0x01, 0x02]);
+}
+
+#[test]
+fn live_transport_mode_scans_codes_nettodat_and_parses_kwp_dtcs() {
+    use handos_core::{
+        BackupManager, CodingParamSchema, DiagnosticFrame, EcuCodingSchema, HandosSession,
+        PresetChange, Transport, TransportMode,
+    };
+    use std::collections::BTreeMap;
+
+    struct MockLiveEcuBus {
+        nettodat: Vec<u8>,
+    }
+
+    impl Transport for MockLiveEcuBus {
+        fn exchange(&mut self, request: &DiagnosticFrame) -> handos_core::Result<DiagnosticFrame> {
+            let sid = request.payload[0];
+            if request.target == 0x72 && sid == 0x1A {
+                return Ok(DiagnosticFrame::diagnostic(
+                    0xF4,
+                    [vec![0x5A], b"FRM2_E89.C08".to_vec()].concat(),
+                ));
+            }
+            if request.target == 0x72 && sid == 0x22 && request.payload == vec![0x22, 0xF1, 0x90] {
+                return Ok(DiagnosticFrame::diagnostic(
+                    0xF4,
+                    [vec![0x62, 0xF1, 0x90], b"WBAVA91070VA99999".to_vec()].concat(),
+                ));
+            }
+            if request.target == 0x72 && sid == 0x22 && request.payload == vec![0x22, 0x10, 0x0A] {
+                return Ok(DiagnosticFrame::diagnostic(
+                    0xF4,
+                    vec![0x62, 0x10, 0x0A, 127],
+                ));
+            }
+            if request.target == 0x72 && sid == 0x21 {
+                return Ok(DiagnosticFrame::diagnostic(
+                    0xF4,
+                    [vec![0x61], self.nettodat.clone()].concat(),
+                ));
+            }
+            if request.target == 0x72 && sid == 0x3B {
+                self.nettodat = request.payload[2..].to_vec();
+                return Ok(DiagnosticFrame::diagnostic(0xF4, vec![0x7B, 0x01]));
+            }
+            if request.target == 0x72 && sid == 0x18 {
+                return Ok(DiagnosticFrame::diagnostic(
+                    0xF4,
+                    vec![0x58, 0x01, 0x9C, 0xBC, 0x20],
+                ));
+            }
+            Ok(DiagnosticFrame::diagnostic(0xF4, vec![0x7F, sid, 0x11]))
+        }
+
+        fn endpoint(&self) -> &str {
+            "mock-live-bus"
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let backups = BackupManager::new(dir.path()).unwrap();
+    let bus = MockLiveEcuBus {
+        nettodat: vec![0xAA, 0x00],
+    };
+    let mut session = HandosSession::with_mode(bus, backups, TransportMode::LiveKwpDcan);
+
+    let mut vals = BTreeMap::new();
+    vals.insert("nicht_aktiv".to_string(), 0u8);
+    vals.insert("aktiv".to_string(), 1u8);
+    session.schema_registry_mut().add_schema(EcuCodingSchema {
+        ecu_name: "FRM".to_string(),
+        coding_index_prefix: "FRM2_E89".to_string(),
+        params: vec![CodingParamSchema {
+            parameter: "SIDEMARKER_US_MIT_FRA_V".to_string(),
+            block_id: 0x0000,
+            byte_offset: 1,
+            bitmask: 0x01,
+            values: vals,
+        }],
+    });
+
+    let info = session.scan_vehicle().unwrap();
+    assert_eq!(info.vin, "WBAVA91070VA99999");
+    assert!((info.battery_voltage - 12.7).abs() < 0.01);
+    let frm = info.ecus.iter().find(|e| e.name == "FRM").unwrap().clone();
+
+    let report = session
+        .apply_changes_safely(
+            &info.vin,
+            &frm,
+            &[PresetChange {
+                parameter: "SIDEMARKER_US_MIT_FRA_V".to_string(),
+                value: "aktiv".to_string(),
+                off_value: "nicht_aktiv".to_string(),
+                aliases: vec![],
+            }],
+        )
+        .unwrap();
+    assert!(report.verified);
+    assert_eq!(report.applied_diffs[0].new_value, "aktiv");
+
+    let dtcs = session.read_dtcs(&frm).unwrap();
+    assert_eq!(dtcs.len(), 1);
+    assert_eq!(dtcs[0].code, "9CBC");
+    assert!(dtcs[0].active);
+}
+
+#[test]
+fn qnx_head_unit_ssh_client_backs_up_and_uploads_verified_file() {
+    use handos_core::{HeadUnitSshClient, QnxDeployTransport, QnxHeadUnitSshClient};
+    use std::collections::HashMap;
+
+    struct MockQnxSsh {
+        files: HashMap<String, Vec<u8>>,
+    }
+
+    impl QnxDeployTransport for MockQnxSsh {
+        fn fingerprint_sha256(&self) -> &str {
+            "SHA256:mock"
+        }
+
+        fn exec_command(
+            &mut self,
+            command: &str,
+            stdin: Option<&[u8]>,
+        ) -> handos_core::Result<(i32, Vec<u8>, Vec<u8>)> {
+            if command.contains("cat -- '/var/opt/sys/persistence/aa_config.json'") {
+                let data = self
+                    .files
+                    .get("/var/opt/sys/persistence/aa_config.json")
+                    .cloned()
+                    .unwrap_or_default();
+                return Ok((0, data, vec![]));
+            }
+            if let Some(bytes) = stdin {
+                if let Some(target) = command
+                    .split("cat > '")
+                    .nth(1)
+                    .and_then(|s| s.split('\'').next())
+                {
+                    self.files.insert(target.to_string(), bytes.to_vec());
+                }
+                return Ok((0, vec![], vec![]));
+            }
+            if command.contains("cat ") {
+                if let Some(target) = command.split('\'').find(|s| s.starts_with("/var/opt/")) {
+                    if let Some(bytes) = self.files.get(target) {
+                        return Ok((0, bytes.clone(), vec![]));
+                    }
+                }
+            }
+            if command.contains("sha256") || command.contains("openssl dgst") {
+                if let Some(target) = command
+                    .split('\'')
+                    .find(|s| s.starts_with("/var/opt/hmi/data/ID5/"))
+                {
+                    if let Some(bytes) = self.files.get(target) {
+                        use sha2::{Digest, Sha256};
+                        let hex = format!("{:x}", Sha256::digest(bytes));
+                        return Ok((0, format!("{hex}  {target}\n").into_bytes(), vec![]));
+                    }
+                }
+            }
+            Ok((0, vec![], vec![]))
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let local_bin = dir.path().join("aa_daemon");
+    std::fs::write(&local_bin, b"qnx-binary-payload").unwrap();
+
+    let mut files = HashMap::new();
+    files.insert(
+        "/var/opt/sys/persistence/aa_config.json".to_string(),
+        br#"{"enabled":true}"#.to_vec(),
+    );
+    let mut client = QnxHeadUnitSshClient::new(MockQnxSsh { files });
+
+    let backup_dir = dir.path().join("remote_bak");
+    client
+        .backup_remote_file("/var/opt/sys/persistence/aa_config.json", &backup_dir)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(backup_dir.join("aa_config.json")).unwrap(),
+        r#"{"enabled":true}"#
+    );
+
+    client
+        .upload_file(&local_bin, "/var/opt/hmi/data/ID5/Plugins/AA/aa_daemon")
+        .unwrap();
+}

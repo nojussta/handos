@@ -3,12 +3,15 @@ use crate::dtc_catalog::resolve_dtc_description;
 use crate::error::{HandosError, Result};
 use crate::fsw_psw::FswPswFile;
 use crate::live_data::TelemetrySample;
+use crate::nettodat::NettodatImage;
 use crate::presets::builtin_presets;
 use crate::protocol::{sid, DiagnosticFrame};
+use crate::schema_registry::SchemaRegistry;
 use crate::service::{ServiceJob, ServiceReport};
-use crate::transport::Transport;
+use crate::transport::{Transport, TransportMode};
 use crate::types::{
-    CodingDiff, CodingPreset, CodingReport, Dtc, EcuInfo, PresetChange, PresetStatus, VehicleInfo,
+    Chassis, CodingDiff, CodingPreset, CodingReport, Dtc, EcuInfo, PresetChange, PresetStatus,
+    VehicleInfo,
 };
 use std::collections::HashMap;
 
@@ -24,28 +27,157 @@ pub const MIN_SAFE_CODING_VOLTAGE: f32 = 11.5;
 pub struct HandosSession<T: Transport> {
     transport: T,
     backups: BackupManager,
+    mode: TransportMode,
+    schema_registry: SchemaRegistry,
+    live_nettodat_cache: HashMap<String, NettodatImage>,
     cached_vehicle: Option<VehicleInfo>,
 }
 
 impl<T: Transport> HandosSession<T> {
     pub fn new(transport: T, backups: BackupManager) -> Self {
+        Self::with_mode(transport, backups, TransportMode::Simulator)
+    }
+
+    pub fn with_mode(transport: T, backups: BackupManager, mode: TransportMode) -> Self {
         Self {
             transport,
             backups,
+            mode,
+            schema_registry: SchemaRegistry::with_builtins(),
+            live_nettodat_cache: HashMap::new(),
             cached_vehicle: None,
         }
+    }
+
+    pub fn transport_mode(&self) -> TransportMode {
+        self.mode
+    }
+
+    pub fn schema_registry_mut(&mut self) -> &mut SchemaRegistry {
+        &mut self.schema_registry
     }
 
     pub fn backups(&self) -> &BackupManager {
         &self.backups
     }
 
-    /// Scans the vehicle via the MHD WiFi adapter: reads VIN, chassis, voltage, and ECUs.
+    /// Scans the vehicle via the adapter:
+    /// - `TransportMode::Simulator`: uses `ADAPTER_SCAN` gateway JSON.
+    /// - `TransportMode::LiveKwpDcan` / `LiveEnet`: probes standard BMW ECUs via `READ_ECU_ID`,
+    ///   reads VIN (`0x22 0xF1 0x90`), and reads battery voltage (`0x22 0x10 0x0A`).
     pub fn scan_vehicle(&mut self) -> Result<VehicleInfo> {
-        let req = DiagnosticFrame::adapter_control(vec![sid::ADAPTER_SCAN]);
-        let resp = self.transport.exchange(&req)?;
-        let payload = resp.check_positive("GATEWAY", sid::ADAPTER_SCAN)?;
-        let info: VehicleInfo = serde_json::from_slice(payload)?;
+        if self.mode == TransportMode::Simulator {
+            let req = DiagnosticFrame::adapter_control(vec![sid::ADAPTER_SCAN]);
+            let resp = self.transport.exchange(&req)?;
+            let payload = resp.check_positive("GATEWAY", sid::ADAPTER_SCAN)?;
+            let info: VehicleInfo = serde_json::from_slice(payload)?;
+            self.cached_vehicle = Some(info.clone());
+            return Ok(info);
+        }
+
+        let probe_targets: &[(u8, &str, &str)] = &[
+            (0x12, "DME", "Digital Motor Electronics"),
+            (0x00, "CAS", "Car Access System / ZKE"),
+            (0x72, "FRM", "Footwell Module / FEM_BODY"),
+            (0x60, "KOMBI", "Instrument Cluster"),
+            (0x63, "HU_NBT2", "Head Unit / Infotainment"),
+            (0x5B, "IHKA", "Climate Control"),
+        ];
+
+        let mut ecus = Vec::new();
+        for &(addr, default_name, desc) in probe_targets {
+            let req = DiagnosticFrame::diagnostic(addr, vec![sid::READ_ECU_ID, 0x80]);
+            if let Ok(resp) = self.transport.exchange(&req) {
+                if let Ok(payload) = resp.check_positive(default_name, sid::READ_ECU_ID) {
+                    let coding_index = String::from_utf8_lossy(payload)
+                        .trim_matches(|c: char| c.is_control() || c == '\0' || c.is_whitespace())
+                        .to_string();
+                    let name = if addr == 0x72 && coding_index.to_uppercase().contains("FEM") {
+                        "FEM_BODY"
+                    } else {
+                        default_name
+                    };
+                    ecus.push(EcuInfo {
+                        address: addr,
+                        name: name.to_string(),
+                        description: desc.to_string(),
+                        coding_index: if coding_index.is_empty() {
+                            format!("{name}_LIVE")
+                        } else {
+                            coding_index
+                        },
+                    });
+                }
+            }
+        }
+
+        if ecus.is_empty() {
+            return Err(HandosError::Protocol(
+                "no BMW ECUs responded to live diagnostic probe (0x1A 0x80)".to_string(),
+            ));
+        }
+
+        let primary_addr = ecus[0].address;
+        let vin = self
+            .transport
+            .exchange(&DiagnosticFrame::diagnostic(
+                primary_addr,
+                vec![sid::READ_TELEMETRY, 0xF1, 0x90],
+            ))
+            .ok()
+            .and_then(|r| {
+                r.check_positive("VIN", sid::READ_TELEMETRY).ok().map(|p| {
+                    let raw = if p.len() > 2 && p[0] == 0xF1 && p[1] == 0x90 {
+                        &p[2..]
+                    } else {
+                        p
+                    };
+                    String::from_utf8_lossy(raw)
+                        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                        .to_string()
+                })
+            })
+            .filter(|v| v.len() >= 7)
+            .unwrap_or_else(|| "WBALIVE0000000000".to_string());
+
+        let battery_voltage = self
+            .transport
+            .exchange(&DiagnosticFrame::diagnostic(
+                primary_addr,
+                vec![sid::READ_TELEMETRY, 0x10, 0x0A],
+            ))
+            .ok()
+            .and_then(|r| {
+                r.check_positive("BATT", sid::READ_TELEMETRY)
+                    .ok()
+                    .and_then(|p| {
+                        let bytes = if p.len() > 2 && p[0] == 0x10 && p[1] == 0x0A {
+                            &p[2..]
+                        } else {
+                            p
+                        };
+                        bytes.first().map(|&b| (b as f32) * 0.1)
+                    })
+            })
+            .unwrap_or(12.6);
+
+        let chassis = if ecus
+            .iter()
+            .any(|e| e.name == "FEM_BODY" || e.name == "HU_NBT2")
+        {
+            Chassis::F30
+        } else if ecus.iter().any(|e| e.name == "FRM" || e.name == "CAS") {
+            Chassis::E90
+        } else {
+            Chassis::E46
+        };
+
+        let info = VehicleInfo {
+            vin,
+            chassis,
+            battery_voltage,
+            ecus,
+        };
         self.cached_vehicle = Some(info.clone());
         Ok(info)
     }
@@ -66,10 +198,37 @@ impl<T: Transport> HandosSession<T> {
         let req = DiagnosticFrame::diagnostic(ecu.address, vec![sid::READ_CODING_DATA, 0x01]);
         let resp = self.transport.exchange(&req)?;
         let payload = resp.check_positive(&ecu.name, sid::READ_CODING_DATA)?;
-        let trc_text = std::str::from_utf8(payload).map_err(|e| {
-            HandosError::Protocol(format!("invalid UTF-8 TRC from {}: {e}", ecu.name))
-        })?;
-        FswPswFile::parse(trc_text)
+        if self.mode == TransportMode::Simulator {
+            let trc_text = std::str::from_utf8(payload).map_err(|e| {
+                HandosError::Protocol(format!("invalid UTF-8 TRC from {}: {e}", ecu.name))
+            })?;
+            return FswPswFile::parse(trc_text);
+        }
+
+        if let Ok(trc_text) = std::str::from_utf8(payload) {
+            if trc_text.contains('\t') || trc_text.contains('\n') {
+                if let Ok(parsed) = FswPswFile::parse(trc_text) {
+                    if !parsed.is_empty() {
+                        return Ok(parsed);
+                    }
+                }
+            }
+        }
+
+        let schema = self
+            .schema_registry
+            .resolve_for_ecu(ecu)
+            .cloned()
+            .ok_or_else(|| {
+                HandosError::Protocol(format!(
+                    "no coding schema registered for live ECU '{}' ({})",
+                    ecu.name, ecu.coding_index
+                ))
+            })?;
+        let image = NettodatImage::from_single_block(0x0000, payload.to_vec());
+        let decoded = schema.decode(&image)?;
+        self.live_nettodat_cache.insert(ecu.name.clone(), image);
+        Ok(decoded)
     }
 
     /// Previews what a preset will change on the target ECU without writing anything.
@@ -401,12 +560,38 @@ impl<T: Transport> HandosSession<T> {
     /// Reads fault codes (DTCs / error memory) from a specific ECU and enriches
     /// descriptions using the offline BMW/OBD DTC catalog.
     pub fn read_dtcs(&mut self, ecu: &EcuInfo) -> Result<Vec<Dtc>> {
-        let req = DiagnosticFrame::diagnostic(ecu.address, vec![sid::READ_DTC, 0x00]);
+        let req_payload = if self.mode == TransportMode::Simulator {
+            vec![sid::READ_DTC, 0x00]
+        } else {
+            vec![sid::READ_DTC, 0x02, 0xFF, 0x00]
+        };
+        let req = DiagnosticFrame::diagnostic(ecu.address, req_payload);
         let resp = self.transport.exchange(&req)?;
         let payload = resp.check_positive(&ecu.name, sid::READ_DTC)?;
-        let mut dtcs: Vec<Dtc> = serde_json::from_slice(payload)?;
-        for dtc in &mut dtcs {
-            dtc.description = resolve_dtc_description(&dtc.code, &dtc.description);
+
+        if self.mode == TransportMode::Simulator || payload.first() == Some(&b'[') {
+            let mut dtcs: Vec<Dtc> = serde_json::from_slice(payload)?;
+            for dtc in &mut dtcs {
+                dtc.description = resolve_dtc_description(&dtc.code, &dtc.description);
+            }
+            return Ok(dtcs);
+        }
+
+        // Standard KWP2000 0x18 response: [num_dtcs, code_hi, code_lo, status, ...]
+        let mut dtcs = Vec::new();
+        if !payload.is_empty() {
+            let count = payload[0] as usize;
+            let entries = &payload[1..];
+            for chunk in entries.chunks_exact(3).take(count) {
+                let code = format!("{:02X}{:02X}", chunk[0], chunk[1]);
+                let active = (chunk[2] & 0x20) != 0 || (chunk[2] & 0x01) != 0;
+                dtcs.push(Dtc {
+                    ecu: ecu.name.clone(),
+                    description: resolve_dtc_description(&code, ""),
+                    code,
+                    active,
+                });
+            }
         }
         Ok(dtcs)
     }
@@ -501,6 +686,25 @@ impl<T: Transport> HandosSession<T> {
 
     fn write_ecu_coding(&mut self, ecu: &EcuInfo, data: &FswPswFile) -> Result<()> {
         let mut payload = vec![sid::WRITE_CODING_DATA, 0x01];
+        if self.mode != TransportMode::Simulator {
+            if let (Some(schema), Some(cached_image)) = (
+                self.schema_registry.resolve_for_ecu(ecu).cloned(),
+                self.live_nettodat_cache.get(&ecu.name).cloned(),
+            ) {
+                let mut updated_image = cached_image;
+                schema.encode_onto(&mut updated_image, data)?;
+                if let Some(bytes) = updated_image.blocks.get(&0x0000) {
+                    payload.extend_from_slice(bytes);
+                    let req = DiagnosticFrame::diagnostic(ecu.address, payload);
+                    let resp = self.transport.exchange(&req)?;
+                    let _ = resp.check_positive(&ecu.name, sid::WRITE_CODING_DATA)?;
+                    self.live_nettodat_cache
+                        .insert(ecu.name.clone(), updated_image);
+                    return Ok(());
+                }
+            }
+        }
+
         payload.extend_from_slice(data.to_trc_string().as_bytes());
         let req = DiagnosticFrame::diagnostic(ecu.address, payload);
         let resp = self.transport.exchange(&req)?;

@@ -14,6 +14,13 @@ pub struct SchemaRegistry {
 }
 
 impl SchemaRegistry {
+    /// Creates a registry pre-populated with built-in ECU coding schemas.
+    pub fn with_builtins() -> Self {
+        Self {
+            schemas: builtin_ecu_schemas(),
+        }
+    }
+
     /// Creates a registry pre-populated with built-in schemas, then loads any
     /// `.json` or `.xml` schema files found in `schemas_dir`.
     pub fn load(schemas_dir: impl AsRef<Path>) -> Result<Self> {
