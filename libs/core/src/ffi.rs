@@ -42,7 +42,8 @@ fn connect_transport(endpoint: &str) -> crate::Result<Box<dyn Transport>> {
             let _ = rest;
             return Err(HandosError::Connection {
                 address: endpoint.to_string(),
-                reason: "kdcan-fd:// transport is only supported on Unix/Android targets".to_string(),
+                reason: "kdcan-fd:// transport is only supported on Unix/Android targets"
+                    .to_string(),
             });
         }
     }
@@ -231,7 +232,9 @@ pub fn read_telemetry_json(host: &str, backup_dir: &str) -> String {
 }
 
 pub fn read_ecu_params_json(host: &str, ecu_name: &str, backup_dir: &str) -> String {
-    let res = with_session(host, backup_dir, |session| session.read_ecu_params(ecu_name));
+    let res = with_session(host, backup_dir, |session| {
+        session.read_ecu_params(ecu_name)
+    });
     to_json_response(res)
 }
 
@@ -278,10 +281,7 @@ pub fn discover_mhd_endpoints_json(extra_candidates_csv: &str, timeout_ms: u64) 
         .filter(|s| !s.is_empty())
         .collect();
     let clamped_ms = timeout_ms.clamp(100, 10_000);
-    let found = crate::transport::discover_mhd_endpoints(
-        Duration::from_millis(clamped_ms),
-        &extra,
-    );
+    let found = crate::transport::discover_mhd_endpoints(Duration::from_millis(clamped_ms), &extra);
     to_json_response(Ok(found))
 }
 
@@ -302,6 +302,300 @@ pub fn import_schema_json(schemas_dir: &str, file_name: &str, content: &str) -> 
         std::fs::write(dir.join(safe_name), content)?;
         let reg = crate::schema_registry::SchemaRegistry::load(dir)?;
         Ok(reg.len())
+    })();
+    to_json_response(res)
+}
+
+fn parse_head_unit_target(raw: &str) -> crate::nbt_apps::HeadUnitTarget {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "nbt_evo_standard" | "standard" => crate::nbt_apps::HeadUnitTarget::NbtEvoStandard,
+        "entrynav2" | "entrynav2_beta" => crate::nbt_apps::HeadUnitTarget::EntryNav2Beta,
+        _ => crate::nbt_apps::HeadUnitTarget::NbtEvoFullscreen,
+    }
+}
+
+fn parse_display_resolution(raw: &str) -> crate::nbt_apps::DisplayResolution {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "800x480" | "r800x480" => crate::nbt_apps::DisplayResolution::R800x480,
+        "960x480" | "r960x480" => crate::nbt_apps::DisplayResolution::R960x480,
+        "1440x540" | "r1440x540" => crate::nbt_apps::DisplayResolution::R1440x540,
+        "1920x720" | "r1920x720" => crate::nbt_apps::DisplayResolution::R1920x720,
+        _ => crate::nbt_apps::DisplayResolution::R1280x480,
+    }
+}
+
+pub fn check_nbt_ssh_json(address: &str) -> String {
+    let status = crate::nbt_apps::check_nbt_ssh_status(address, Duration::from_secs(2));
+    to_json_response(Ok(status))
+}
+
+pub fn list_idrive_deck_apps_json() -> String {
+    to_json_response(Ok(crate::nbt_apps::idrive_deck_catalog()))
+}
+
+pub fn start_nbt_session_backup_json(
+    host: &str,
+    vin: &str,
+    head_unit_ip: &str,
+    target: &str,
+    firmware: &str,
+    backup_dir: &str,
+) -> String {
+    let parsed_target = parse_head_unit_target(target);
+    let fw_opt = if firmware.trim().is_empty() {
+        None
+    } else {
+        Some(firmware.trim())
+    };
+    let res = if host.trim().is_empty() {
+        crate::nbt_apps::create_pre_session_nbt_backup(
+            backup_dir,
+            vin,
+            head_unit_ip,
+            parsed_target,
+            fw_opt,
+            None,
+            Vec::new(),
+            "session_start",
+            Vec::new(),
+        )
+    } else {
+        with_session(host, backup_dir, |session| {
+            crate::nbt_apps::create_pre_session_nbt_backup_with_ecu(
+                Some(session),
+                backup_dir,
+                vin,
+                head_unit_ip,
+                parsed_target,
+                fw_opt,
+                Vec::new(),
+                "session_start",
+                Vec::new(),
+            )
+        })
+    };
+    to_json_response(res)
+}
+
+pub fn list_nbt_session_backups_json(vin: &str, backup_dir: &str) -> String {
+    to_json_response(crate::nbt_apps::list_nbt_session_backups(backup_dir, vin))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_nbt_app_install_json(
+    vin: &str,
+    head_unit_ip: &str,
+    target: &str,
+    resolution: &str,
+    firmware: &str,
+    app_ids_csv: &str,
+    split_node_omap: bool,
+    backup_dir: &str,
+) -> String {
+    let app_ids: Vec<String> = app_ids_csv
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let fw_opt = if firmware.trim().is_empty() {
+        None
+    } else {
+        Some(firmware.trim())
+    };
+    let res = crate::nbt_apps::prepare_nbt_app_install(
+        backup_dir,
+        vin,
+        head_unit_ip,
+        parse_head_unit_target(target),
+        parse_display_resolution(resolution),
+        fw_opt,
+        &app_ids,
+        split_node_omap,
+        None,
+    );
+    to_json_response(res)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_nbt_app_uninstall_json(
+    vin: &str,
+    head_unit_ip: &str,
+    target: &str,
+    resolution: &str,
+    firmware: &str,
+    app_ids_csv: &str,
+    split_node_omap: bool,
+    backup_dir: &str,
+) -> String {
+    let app_ids: Vec<String> = app_ids_csv
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let fw_opt = if firmware.trim().is_empty() {
+        None
+    } else {
+        Some(firmware.trim())
+    };
+    let res = crate::nbt_apps::prepare_nbt_app_uninstall(
+        backup_dir,
+        vin,
+        head_unit_ip,
+        parse_head_unit_target(target),
+        parse_display_resolution(resolution),
+        fw_opt,
+        &app_ids,
+        split_node_omap,
+        None,
+    );
+    to_json_response(res)
+}
+
+pub fn inspect_nbt_head_unit_json(
+    head_unit_ip: &str,
+    ssh_password: &str,
+    expected_fingerprint: &str,
+) -> String {
+    let res = (|| -> crate::Result<crate::nbt_deploy::HeadUnitInspection> {
+        let fp_opt = if expected_fingerprint.trim().is_empty() {
+            None
+        } else {
+            Some(expected_fingerprint.trim())
+        };
+        let mut ssh =
+            crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
+        crate::nbt_deploy::inspect_head_unit(&mut ssh)
+    })();
+    to_json_response(res)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn deploy_idrive_deck_live_json(
+    vin: &str,
+    head_unit_ip: &str,
+    ssh_password: &str,
+    expected_fingerprint: &str,
+    target: &str,
+    firmware: &str,
+    app_ids_csv: &str,
+    split_node_omap: bool,
+    backup_dir: &str,
+    cache_dir: &str,
+) -> String {
+    let app_ids: Vec<String> = app_ids_csv
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let fw_opt = if firmware.trim().is_empty() {
+        None
+    } else {
+        Some(firmware.trim())
+    };
+    let fp_opt = if expected_fingerprint.trim().is_empty() {
+        None
+    } else {
+        Some(expected_fingerprint.trim())
+    };
+    let res = (|| -> crate::Result<crate::nbt_deploy::LiveDeployReport> {
+        let mut ssh =
+            crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
+        crate::nbt_deploy::deploy_idrive_deck_apps_live(
+            &mut ssh,
+            std::path::Path::new(backup_dir),
+            std::path::Path::new(cache_dir),
+            vin,
+            head_unit_ip,
+            parse_head_unit_target(target),
+            fw_opt,
+            &app_ids,
+            split_node_omap,
+        )
+    })();
+    to_json_response(res)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn deploy_custom_nbt_app_live_json(
+    vin: &str,
+    head_unit_ip: &str,
+    ssh_password: &str,
+    expected_fingerprint: &str,
+    plugin_folder: &str,
+    custom_zip_path: &str,
+    firmware: &str,
+    split_node_omap: bool,
+    backup_dir: &str,
+    staging_dir: &str,
+) -> String {
+    let fw_opt = if firmware.trim().is_empty() {
+        None
+    } else {
+        Some(firmware.trim())
+    };
+    let fp_opt = if expected_fingerprint.trim().is_empty() {
+        None
+    } else {
+        Some(expected_fingerprint.trim())
+    };
+    let res = (|| -> crate::Result<crate::nbt_deploy::LiveDeployReport> {
+        let mut ssh =
+            crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
+        crate::nbt_deploy::deploy_custom_nbt_app_live(
+            &mut ssh,
+            std::path::Path::new(backup_dir),
+            std::path::Path::new(staging_dir),
+            vin,
+            head_unit_ip,
+            plugin_folder,
+            std::path::Path::new(custom_zip_path),
+            fw_opt,
+            split_node_omap,
+        )
+    })();
+    to_json_response(res)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn uninstall_nbt_apps_live_json(
+    vin: &str,
+    head_unit_ip: &str,
+    ssh_password: &str,
+    expected_fingerprint: &str,
+    target: &str,
+    firmware: &str,
+    plugin_folders_csv: &str,
+    split_node_omap: bool,
+    backup_dir: &str,
+) -> String {
+    let folders: Vec<String> = plugin_folders_csv
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let fw_opt = if firmware.trim().is_empty() {
+        None
+    } else {
+        Some(firmware.trim())
+    };
+    let fp_opt = if expected_fingerprint.trim().is_empty() {
+        None
+    } else {
+        Some(expected_fingerprint.trim())
+    };
+    let res = (|| -> crate::Result<crate::nbt_deploy::LiveDeployReport> {
+        let mut ssh =
+            crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
+        crate::nbt_deploy::uninstall_nbt_apps_live(
+            &mut ssh,
+            std::path::Path::new(backup_dir),
+            vin,
+            head_unit_ip,
+            parse_head_unit_target(target),
+            fw_opt,
+            &folders,
+            split_node_omap,
+        )
     })();
     to_json_response(res)
 }
@@ -579,5 +873,262 @@ mod android_jni {
         env.new_string(set_ecu_param_json(&h, &e, &p, &v, &d))
             .unwrap()
             .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeCheckNbtSsh(
+        mut env: JNIEnv,
+        _class: JClass,
+        address: JString,
+    ) -> jstring {
+        let a = get_str(&mut env, address);
+        env.new_string(check_nbt_ssh_json(&a)).unwrap().into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeListIdriveDeckApps(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jstring {
+        env.new_string(list_idrive_deck_apps_json())
+            .unwrap()
+            .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeStartNbtSessionBackup(
+        mut env: JNIEnv,
+        _class: JClass,
+        host: JString,
+        vin: JString,
+        head_unit_ip: JString,
+        target: JString,
+        firmware: JString,
+        backup_dir: JString,
+    ) -> jstring {
+        let h = get_str(&mut env, host);
+        let v = get_str(&mut env, vin);
+        let hu = get_str(&mut env, head_unit_ip);
+        let t = get_str(&mut env, target);
+        let f = get_str(&mut env, firmware);
+        let d = get_str(&mut env, backup_dir);
+        env.new_string(start_nbt_session_backup_json(&h, &v, &hu, &t, &f, &d))
+            .unwrap()
+            .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeListNbtSessionBackups(
+        mut env: JNIEnv,
+        _class: JClass,
+        vin: JString,
+        backup_dir: JString,
+    ) -> jstring {
+        let v = get_str(&mut env, vin);
+        let d = get_str(&mut env, backup_dir);
+        env.new_string(list_nbt_session_backups_json(&v, &d))
+            .unwrap()
+            .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativePrepareNbtAppInstall(
+        mut env: JNIEnv,
+        _class: JClass,
+        vin: JString,
+        head_unit_ip: JString,
+        target: JString,
+        resolution: JString,
+        firmware: JString,
+        app_ids_csv: JString,
+        split_node_omap: jni::sys::jboolean,
+        backup_dir: JString,
+    ) -> jstring {
+        let v = get_str(&mut env, vin);
+        let hu = get_str(&mut env, head_unit_ip);
+        let t = get_str(&mut env, target);
+        let r = get_str(&mut env, resolution);
+        let f = get_str(&mut env, firmware);
+        let apps = get_str(&mut env, app_ids_csv);
+        let d = get_str(&mut env, backup_dir);
+        env.new_string(prepare_nbt_app_install_json(
+            &v,
+            &hu,
+            &t,
+            &r,
+            &f,
+            &apps,
+            split_node_omap != 0,
+            &d,
+        ))
+        .unwrap()
+        .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativePrepareNbtAppUninstall(
+        mut env: JNIEnv,
+        _class: JClass,
+        vin: JString,
+        head_unit_ip: JString,
+        target: JString,
+        resolution: JString,
+        firmware: JString,
+        app_ids_csv: JString,
+        split_node_omap: jni::sys::jboolean,
+        backup_dir: JString,
+    ) -> jstring {
+        let v = get_str(&mut env, vin);
+        let hu = get_str(&mut env, head_unit_ip);
+        let t = get_str(&mut env, target);
+        let r = get_str(&mut env, resolution);
+        let f = get_str(&mut env, firmware);
+        let apps = get_str(&mut env, app_ids_csv);
+        let d = get_str(&mut env, backup_dir);
+        env.new_string(prepare_nbt_app_uninstall_json(
+            &v,
+            &hu,
+            &t,
+            &r,
+            &f,
+            &apps,
+            split_node_omap != 0,
+            &d,
+        ))
+        .unwrap()
+        .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeInspectNbtHeadUnit(
+        mut env: JNIEnv,
+        _class: JClass,
+        head_unit_ip: JString,
+        ssh_password: JString,
+        expected_fingerprint: JString,
+    ) -> jstring {
+        let hu = get_str(&mut env, head_unit_ip);
+        let pw = get_str(&mut env, ssh_password);
+        let fp = get_str(&mut env, expected_fingerprint);
+        env.new_string(inspect_nbt_head_unit_json(&hu, &pw, &fp))
+            .unwrap()
+            .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeDeployIdriveDeckLive(
+        mut env: JNIEnv,
+        _class: JClass,
+        vin: JString,
+        head_unit_ip: JString,
+        ssh_password: JString,
+        expected_fingerprint: JString,
+        target: JString,
+        firmware: JString,
+        app_ids_csv: JString,
+        split_node_omap: jni::sys::jboolean,
+        backup_dir: JString,
+        cache_dir: JString,
+    ) -> jstring {
+        let v = get_str(&mut env, vin);
+        let hu = get_str(&mut env, head_unit_ip);
+        let pw = get_str(&mut env, ssh_password);
+        let fp = get_str(&mut env, expected_fingerprint);
+        let t = get_str(&mut env, target);
+        let f = get_str(&mut env, firmware);
+        let apps = get_str(&mut env, app_ids_csv);
+        let d = get_str(&mut env, backup_dir);
+        let c = get_str(&mut env, cache_dir);
+        env.new_string(deploy_idrive_deck_live_json(
+            &v,
+            &hu,
+            &pw,
+            &fp,
+            &t,
+            &f,
+            &apps,
+            split_node_omap != 0,
+            &d,
+            &c,
+        ))
+        .unwrap()
+        .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeDeployCustomNbtAppLive(
+        mut env: JNIEnv,
+        _class: JClass,
+        vin: JString,
+        head_unit_ip: JString,
+        ssh_password: JString,
+        expected_fingerprint: JString,
+        plugin_folder: JString,
+        custom_zip_path: JString,
+        firmware: JString,
+        split_node_omap: jni::sys::jboolean,
+        backup_dir: JString,
+        staging_dir: JString,
+    ) -> jstring {
+        let v = get_str(&mut env, vin);
+        let hu = get_str(&mut env, head_unit_ip);
+        let pw = get_str(&mut env, ssh_password);
+        let fp = get_str(&mut env, expected_fingerprint);
+        let pf = get_str(&mut env, plugin_folder);
+        let zp = get_str(&mut env, custom_zip_path);
+        let f = get_str(&mut env, firmware);
+        let d = get_str(&mut env, backup_dir);
+        let s = get_str(&mut env, staging_dir);
+        env.new_string(deploy_custom_nbt_app_live_json(
+            &v,
+            &hu,
+            &pw,
+            &fp,
+            &pf,
+            &zp,
+            &f,
+            split_node_omap != 0,
+            &d,
+            &s,
+        ))
+        .unwrap()
+        .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeUninstallNbtAppsLive(
+        mut env: JNIEnv,
+        _class: JClass,
+        vin: JString,
+        head_unit_ip: JString,
+        ssh_password: JString,
+        expected_fingerprint: JString,
+        target: JString,
+        firmware: JString,
+        plugin_folders_csv: JString,
+        split_node_omap: jni::sys::jboolean,
+        backup_dir: JString,
+    ) -> jstring {
+        let v = get_str(&mut env, vin);
+        let hu = get_str(&mut env, head_unit_ip);
+        let pw = get_str(&mut env, ssh_password);
+        let fp = get_str(&mut env, expected_fingerprint);
+        let t = get_str(&mut env, target);
+        let f = get_str(&mut env, firmware);
+        let pf = get_str(&mut env, plugin_folders_csv);
+        let d = get_str(&mut env, backup_dir);
+        env.new_string(uninstall_nbt_apps_live_json(
+            &v,
+            &hu,
+            &pw,
+            &fp,
+            &t,
+            &f,
+            &pf,
+            split_node_omap != 0,
+            &d,
+        ))
+        .unwrap()
+        .into_raw()
     }
 }

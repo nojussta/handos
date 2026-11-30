@@ -184,7 +184,8 @@ impl<T: Transport> HandosSession<T> {
             Some(v) => v.clone(),
             None => self.scan_vehicle()?,
         };
-        if !vehicle.battery_voltage.is_finite() || vehicle.battery_voltage < MIN_SAFE_CODING_VOLTAGE {
+        if !vehicle.battery_voltage.is_finite() || vehicle.battery_voltage < MIN_SAFE_CODING_VOLTAGE
+        {
             return Err(HandosError::LowVoltage {
                 voltage: vehicle.battery_voltage,
                 minimum: MIN_SAFE_CODING_VOLTAGE,
