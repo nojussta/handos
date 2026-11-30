@@ -40,8 +40,8 @@ pub use nbt_deploy::{
 };
 pub use nbt_evo_aa::{
     install_nbt_evo_android_auto, run_nbt_evo_preflight, scan_nbt_evo_preflight, HeadUnitSshClient,
-    NbtEvoFirmware, NbtEvoInstallReport, NbtEvoPreflight, TcpSshProbe, DEFAULT_NBT_EVO_HOST,
-    NBT_EVO_MIN_VOLTAGE,
+    NbtEvoFirmware, NbtEvoInstallReport, NbtEvoPreflight, QnxHeadUnitSshClient, TcpSshProbe,
+    DEFAULT_NBT_EVO_HOST, NBT_EVO_MIN_VOLTAGE,
 };
 pub use nettodat::{CodingParamSchema, EcuCodingSchema, NettodatImage};
 pub use presets::{
@@ -52,7 +52,7 @@ pub use schema_registry::{parse_ncsdummy_xml, SchemaRegistry};
 pub use service::{ServiceJob, ServiceReport};
 pub use session::{HandosSession, MIN_SAFE_CODING_VOLTAGE};
 pub use transport::{
-    discover_mhd_endpoint, discover_mhd_endpoints, AdapterType, KdcanProtocolMode,
+    discover_mhd_endpoint, discover_mhd_endpoints, AdapterType, KdcanFraming, KdcanProtocolMode,
     KdcanSerialTransport, MhdWifiTransport, Transport, TransportMode,
 };
 pub use types::*;

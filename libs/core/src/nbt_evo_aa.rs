@@ -1,4 +1,5 @@
 use crate::error::{HandosError, Result};
+use crate::nbt_deploy::{upload_and_verify, QnxDeployTransport};
 use crate::presets::builtin_presets;
 use crate::session::HandosSession;
 use crate::transport::Transport;
@@ -95,14 +96,70 @@ impl HeadUnitSshClient for TcpSshProbe {
 
     fn backup_remote_file(&mut self, _remote_path: &str, _local_backup_dir: &Path) -> Result<()> {
         Err(HandosError::Protocol(
-            "SFTP backend not yet linked: unlock SSH and provide SFTP transport".to_string(),
+            "TcpSshProbe is probe-only; use QnxHeadUnitSshClient for live SSH/SFTP file transfer"
+                .to_string(),
         ))
     }
 
     fn upload_file(&mut self, _local_path: &Path, _remote_path: &str) -> Result<()> {
         Err(HandosError::Protocol(
-            "SFTP backend not yet linked: unlock SSH and provide SFTP transport".to_string(),
+            "TcpSshProbe is probe-only; use QnxHeadUnitSshClient for live SSH/SFTP file transfer"
+                .to_string(),
         ))
+    }
+}
+
+/// Live `HeadUnitSshClient` backed by any `QnxDeployTransport` (such as `QnxSshSession`).
+pub struct QnxHeadUnitSshClient<T: QnxDeployTransport> {
+    transport: T,
+    probe_timeout: Duration,
+}
+
+impl<T: QnxDeployTransport> QnxHeadUnitSshClient<T> {
+    pub fn new(transport: T) -> Self {
+        Self {
+            transport,
+            probe_timeout: Duration::from_secs(2),
+        }
+    }
+
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+}
+
+impl<T: QnxDeployTransport> HeadUnitSshClient for QnxHeadUnitSshClient<T> {
+    fn is_port_open(&self, address: &str) -> bool {
+        TcpSshProbe {
+            timeout: self.probe_timeout,
+        }
+        .is_port_open(address)
+    }
+
+    fn backup_remote_file(&mut self, remote_path: &str, local_backup_dir: &Path) -> Result<()> {
+        let escaped = remote_path.replace('\'', "'\\''");
+        let (code, stdout, stderr) = self.transport.exec_command(
+            &format!("if [ -f '{escaped}' ]; then cat -- '{escaped}'; fi"),
+            None,
+        )?;
+        if code != 0 {
+            let err = String::from_utf8_lossy(&stderr);
+            return Err(HandosError::Protocol(format!(
+                "remote backup of '{remote_path}' failed (exit {code}): {err}"
+            )));
+        }
+        std::fs::create_dir_all(local_backup_dir)?;
+        let file_name = Path::new(remote_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("remote_backup.bin");
+        std::fs::write(local_backup_dir.join(file_name), &stdout)?;
+        Ok(())
+    }
+
+    fn upload_file(&mut self, local_path: &Path, remote_path: &str) -> Result<()> {
+        let bytes = std::fs::read(local_path)?;
+        upload_and_verify(&mut self.transport, false, &bytes, remote_path, true)
     }
 }
 

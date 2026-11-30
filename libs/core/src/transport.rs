@@ -1,5 +1,8 @@
 use crate::error::{HandosError, Result};
-use crate::protocol::{DiagnosticFrame, DEFAULT_MHD_WIFI_HOST, DEFAULT_MHD_WIFI_PORT};
+use crate::kwp_ds2::{Ds2Packet, KwpPacket};
+use crate::protocol::{
+    DiagnosticFrame, PayloadType, DEFAULT_MHD_WIFI_HOST, DEFAULT_MHD_WIFI_PORT, TESTER_ADDRESS,
+};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -188,18 +191,40 @@ impl Transport for MhdWifiTransport {
     }
 }
 
+/// Wire framing used on `KdcanSerialTransport`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KdcanFraming {
+    /// Handos length-prefixed `DiagnosticFrame` (used by `handos-sim` and bridge testing).
+    Bridge,
+    /// Raw ISO 14230 KWP2000 packets with XOR checksum (D-CAN & K-Line).
+    Kwp2000,
+    /// Raw BMW DS2 packets with XOR checksum (E46/E39 legacy K-Line modules).
+    Ds2,
+}
+
 /// Transport for a standard FTDI K+DCAN USB cable (via USB-C OTG on Android or serial port).
 pub struct KdcanSerialTransport<S: Read + Write + Send> {
     stream: S,
     mode: KdcanProtocolMode,
+    framing: KdcanFraming,
     label: String,
 }
 
 impl<S: Read + Write + Send> KdcanSerialTransport<S> {
     pub fn new(stream: S, mode: KdcanProtocolMode, label: impl Into<String>) -> Self {
+        Self::with_framing(stream, mode, KdcanFraming::Bridge, label)
+    }
+
+    pub fn with_framing(
+        stream: S,
+        mode: KdcanProtocolMode,
+        framing: KdcanFraming,
+        label: impl Into<String>,
+    ) -> Self {
         Self {
             stream,
             mode,
+            framing,
             label: label.into(),
         }
     }
@@ -207,12 +232,89 @@ impl<S: Read + Write + Send> KdcanSerialTransport<S> {
     pub fn mode(&self) -> KdcanProtocolMode {
         self.mode
     }
+
+    pub fn framing(&self) -> KdcanFraming {
+        self.framing
+    }
+
+    fn strip_kline_echo(&mut self, tx_len: usize) -> Result<()> {
+        if self.mode == KdcanProtocolMode::Kline10400 && tx_len > 0 {
+            let mut echo = vec![0u8; tx_len];
+            self.stream.read_exact(&mut echo)?;
+        }
+        Ok(())
+    }
+
+    fn exchange_kwp2000(&mut self, request: &DiagnosticFrame) -> Result<DiagnosticFrame> {
+        let encoded = KwpPacket::new(request.target, request.payload.clone()).encode()?;
+        self.stream.write_all(&encoded)?;
+        self.stream.flush()?;
+        self.strip_kline_echo(encoded.len())?;
+
+        let mut hdr = [0u8; 3];
+        self.stream.read_exact(&mut hdr)?;
+        let inline_len = (hdr[0] & 0x3F) as usize;
+        let mut raw = hdr.to_vec();
+        let payload_len = if inline_len > 0 {
+            inline_len
+        } else {
+            let mut len_byte = [0u8; 1];
+            self.stream.read_exact(&mut len_byte)?;
+            raw.push(len_byte[0]);
+            len_byte[0] as usize
+        };
+        let mut rest = vec![0u8; payload_len + 1];
+        self.stream.read_exact(&mut rest)?;
+        raw.extend_from_slice(&rest);
+
+        let pkt = KwpPacket::decode(&raw)?;
+        Ok(DiagnosticFrame {
+            payload_type: PayloadType::Diagnostic,
+            source: pkt.source,
+            target: pkt.target,
+            payload: pkt.payload,
+        })
+    }
+
+    fn exchange_ds2(&mut self, request: &DiagnosticFrame) -> Result<DiagnosticFrame> {
+        let encoded = Ds2Packet::new(request.target, request.payload.clone()).encode()?;
+        self.stream.write_all(&encoded)?;
+        self.stream.flush()?;
+        self.strip_kline_echo(encoded.len())?;
+
+        let mut hdr = [0u8; 2];
+        self.stream.read_exact(&mut hdr)?;
+        let total_len = hdr[1] as usize;
+        if total_len < 3 {
+            return Err(HandosError::Protocol(format!(
+                "invalid DS2 total_len from serial bus: {total_len}"
+            )));
+        }
+        let mut raw = hdr.to_vec();
+        let mut rest = vec![0u8; total_len - 2];
+        self.stream.read_exact(&mut rest)?;
+        raw.extend_from_slice(&rest);
+
+        let pkt = Ds2Packet::decode(&raw)?;
+        Ok(DiagnosticFrame {
+            payload_type: PayloadType::Diagnostic,
+            source: pkt.address,
+            target: TESTER_ADDRESS,
+            payload: pkt.payload,
+        })
+    }
 }
 
 impl<S: Read + Write + Send> Transport for KdcanSerialTransport<S> {
     fn exchange(&mut self, request: &DiagnosticFrame) -> Result<DiagnosticFrame> {
-        request.write_to(&mut self.stream)?;
-        DiagnosticFrame::read_from(&mut self.stream)
+        match self.framing {
+            KdcanFraming::Bridge => {
+                request.write_to(&mut self.stream)?;
+                DiagnosticFrame::read_from(&mut self.stream)
+            }
+            KdcanFraming::Kwp2000 => self.exchange_kwp2000(request),
+            KdcanFraming::Ds2 => self.exchange_ds2(request),
+        }
     }
 
     fn endpoint(&self) -> &str {

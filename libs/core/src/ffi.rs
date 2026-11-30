@@ -2,7 +2,10 @@ use crate::backup::BackupManager;
 use crate::error::HandosError;
 use crate::presets::builtin_presets;
 use crate::session::HandosSession;
-use crate::transport::{KdcanProtocolMode, KdcanSerialTransport, MhdWifiTransport, Transport};
+use crate::transport::{
+    KdcanFraming, KdcanProtocolMode, KdcanSerialTransport, MhdWifiTransport, Transport,
+    TransportMode,
+};
 use serde::Serialize;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -29,11 +32,17 @@ fn connect_transport(endpoint: &str) -> crate::Result<Box<dyn Transport>> {
             } else {
                 KdcanProtocolMode::Dcan115200
             };
+            let framing = if query.contains("framing=bridge") {
+                KdcanFraming::Bridge
+            } else {
+                KdcanFraming::Kwp2000
+            };
             // SAFETY: The caller (Android UsbDeviceConnection) keeps `fd` open for the duration of the FFI call.
             let stream = unsafe { crate::transport::BorrowedFdStream::from_raw_fd(fd) };
-            return Ok(Box::new(KdcanSerialTransport::new(
+            return Ok(Box::new(KdcanSerialTransport::with_framing(
                 stream,
                 mode,
+                framing,
                 endpoint.to_string(),
             )));
         }
@@ -72,7 +81,12 @@ where
     if host.starts_with("kdcan-fd://") {
         let transport = connect_transport(host)?;
         let backups = BackupManager::new(backup_dir)?;
-        let mut session = HandosSession::new(transport, backups);
+        let session_mode = if host.contains("framing=bridge") {
+            TransportMode::Simulator
+        } else {
+            TransportMode::LiveKwpDcan
+        };
+        let mut session = HandosSession::with_mode(transport, backups, session_mode);
         return op(&mut session);
     }
 
