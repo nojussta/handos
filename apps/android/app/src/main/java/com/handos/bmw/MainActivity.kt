@@ -896,6 +896,7 @@ fun HandosApp(
                     "Coding" to Icons.Rounded.Tune,
                     "Logs" to Icons.Rounded.Speed,
                     "Faults" to Icons.Rounded.WarningAmber,
+                    "NBT Apps" to Icons.Rounded.Apps,
                 )
                 tabs.forEachIndexed { idx, (label, icon) ->
                     NavigationBarItem(
@@ -1789,6 +1790,14 @@ fun HandosApp(
                             }
                         }
                     }
+                }
+                4 -> {
+                    NbtAppsSection(
+                        activeVin = scannedVehicle?.vin ?: "WBA00000000000000",
+                        activeHost = if (demoMode) "" else host,
+                        backupDir = backupDir,
+                        onStatusMessage = { msg -> statusText = msg },
+                    )
                 }
             }
         }

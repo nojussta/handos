@@ -5,6 +5,7 @@ pub mod ffi;
 pub mod fsw_psw;
 pub mod kwp_ds2;
 pub mod live_data;
+pub mod nbt_apps;
 pub mod nbt_evo_aa;
 pub mod nettodat;
 pub mod presets;
@@ -21,6 +22,15 @@ pub use error::{HandosError, Result};
 pub use fsw_psw::{parse_sp_daten_defs, FswPswFile, SpDatenParamDef};
 pub use kwp_ds2::{kwp_jobs, Ds2Packet, FlowStatus, IsoTpCodec, KlineInit, KwpPacket};
 pub use live_data::{DataLogger, TelemetrySample};
+pub use nbt_apps::{
+    check_nbt_ssh_status, create_pre_session_nbt_backup, create_pre_session_nbt_backup_with_ecu,
+    idrive_deck_catalog, list_nbt_session_backups, load_nbt_session_backup,
+    prepare_nbt_app_install, prepare_nbt_app_uninstall, validate_app_selection, DisplayResolution,
+    HeadUnitTarget, IdriveDeckApp, NbtAppCategory, NbtInstallReport, NbtSessionBackup,
+    NbtSshStatus, SshEnablementState, BAVARIAN_SSH_ANDROID_APK_URL, BAVARIAN_SSH_URL,
+    DEFAULT_NBT_GATEWAY_IP, ID5_PLUGINS_PATH, ID5_PLUGIN_BACKUPS_PATH, ID5_ROOT_PATH,
+    IDRVEDECK_PACKAGES_BASE_URL, IDRVEDECK_RELEASE_URL, IDRVEDECK_REPO_URL,
+};
 pub use nbt_evo_aa::{
     install_nbt_evo_android_auto, run_nbt_evo_preflight, scan_nbt_evo_preflight, HeadUnitSshClient,
     NbtEvoFirmware, NbtEvoInstallReport, NbtEvoPreflight, TcpSshProbe, DEFAULT_NBT_EVO_HOST,

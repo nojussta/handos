@@ -306,6 +306,149 @@ pub fn import_schema_json(schemas_dir: &str, file_name: &str, content: &str) -> 
     to_json_response(res)
 }
 
+fn parse_head_unit_target(raw: &str) -> crate::nbt_apps::HeadUnitTarget {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "nbt_evo_standard" | "standard" => crate::nbt_apps::HeadUnitTarget::NbtEvoStandard,
+        "entrynav2" | "entrynav2_beta" => crate::nbt_apps::HeadUnitTarget::EntryNav2Beta,
+        _ => crate::nbt_apps::HeadUnitTarget::NbtEvoFullscreen,
+    }
+}
+
+fn parse_display_resolution(raw: &str) -> crate::nbt_apps::DisplayResolution {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "800x480" | "r800x480" => crate::nbt_apps::DisplayResolution::R800x480,
+        "960x480" | "r960x480" => crate::nbt_apps::DisplayResolution::R960x480,
+        "1440x540" | "r1440x540" => crate::nbt_apps::DisplayResolution::R1440x540,
+        "1920x720" | "r1920x720" => crate::nbt_apps::DisplayResolution::R1920x720,
+        _ => crate::nbt_apps::DisplayResolution::R1280x480,
+    }
+}
+
+pub fn check_nbt_ssh_json(address: &str) -> String {
+    let status = crate::nbt_apps::check_nbt_ssh_status(address, Duration::from_secs(2));
+    to_json_response(Ok(status))
+}
+
+pub fn list_idrive_deck_apps_json() -> String {
+    to_json_response(Ok(crate::nbt_apps::idrive_deck_catalog()))
+}
+
+pub fn start_nbt_session_backup_json(
+    host: &str,
+    vin: &str,
+    head_unit_ip: &str,
+    target: &str,
+    firmware: &str,
+    backup_dir: &str,
+) -> String {
+    let parsed_target = parse_head_unit_target(target);
+    let fw_opt = if firmware.trim().is_empty() {
+        None
+    } else {
+        Some(firmware.trim())
+    };
+    let res = if host.trim().is_empty() {
+        crate::nbt_apps::create_pre_session_nbt_backup(
+            backup_dir,
+            vin,
+            head_unit_ip,
+            parsed_target,
+            fw_opt,
+            None,
+            Vec::new(),
+            "session_start",
+            Vec::new(),
+        )
+    } else {
+        with_session(host, backup_dir, |session| {
+            crate::nbt_apps::create_pre_session_nbt_backup_with_ecu(
+                Some(session),
+                backup_dir,
+                vin,
+                head_unit_ip,
+                parsed_target,
+                fw_opt,
+                Vec::new(),
+                "session_start",
+                Vec::new(),
+            )
+        })
+    };
+    to_json_response(res)
+}
+
+pub fn list_nbt_session_backups_json(vin: &str, backup_dir: &str) -> String {
+    to_json_response(crate::nbt_apps::list_nbt_session_backups(backup_dir, vin))
+}
+
+pub fn prepare_nbt_app_install_json(
+    vin: &str,
+    head_unit_ip: &str,
+    target: &str,
+    resolution: &str,
+    firmware: &str,
+    app_ids_csv: &str,
+    split_node_omap: bool,
+    backup_dir: &str,
+) -> String {
+    let app_ids: Vec<String> = app_ids_csv
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let fw_opt = if firmware.trim().is_empty() {
+        None
+    } else {
+        Some(firmware.trim())
+    };
+    let res = crate::nbt_apps::prepare_nbt_app_install(
+        backup_dir,
+        vin,
+        head_unit_ip,
+        parse_head_unit_target(target),
+        parse_display_resolution(resolution),
+        fw_opt,
+        &app_ids,
+        split_node_omap,
+        None,
+    );
+    to_json_response(res)
+}
+
+pub fn prepare_nbt_app_uninstall_json(
+    vin: &str,
+    head_unit_ip: &str,
+    target: &str,
+    resolution: &str,
+    firmware: &str,
+    app_ids_csv: &str,
+    split_node_omap: bool,
+    backup_dir: &str,
+) -> String {
+    let app_ids: Vec<String> = app_ids_csv
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let fw_opt = if firmware.trim().is_empty() {
+        None
+    } else {
+        Some(firmware.trim())
+    };
+    let res = crate::nbt_apps::prepare_nbt_app_uninstall(
+        backup_dir,
+        vin,
+        head_unit_ip,
+        parse_head_unit_target(target),
+        parse_display_resolution(resolution),
+        fw_opt,
+        &app_ids,
+        split_node_omap,
+        None,
+    );
+    to_json_response(res)
+}
+
 // --- C-ABI exports for iOS Swift / cross-platform FFI ---
 
 /// # Safety
@@ -579,5 +722,129 @@ mod android_jni {
         env.new_string(set_ecu_param_json(&h, &e, &p, &v, &d))
             .unwrap()
             .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeCheckNbtSsh(
+        mut env: JNIEnv,
+        _class: JClass,
+        address: JString,
+    ) -> jstring {
+        let a = get_str(&mut env, address);
+        env.new_string(check_nbt_ssh_json(&a)).unwrap().into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeListIdriveDeckApps(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jstring {
+        env.new_string(list_idrive_deck_apps_json())
+            .unwrap()
+            .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeStartNbtSessionBackup(
+        mut env: JNIEnv,
+        _class: JClass,
+        host: JString,
+        vin: JString,
+        head_unit_ip: JString,
+        target: JString,
+        firmware: JString,
+        backup_dir: JString,
+    ) -> jstring {
+        let h = get_str(&mut env, host);
+        let v = get_str(&mut env, vin);
+        let hu = get_str(&mut env, head_unit_ip);
+        let t = get_str(&mut env, target);
+        let f = get_str(&mut env, firmware);
+        let d = get_str(&mut env, backup_dir);
+        env.new_string(start_nbt_session_backup_json(&h, &v, &hu, &t, &f, &d))
+            .unwrap()
+            .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativeListNbtSessionBackups(
+        mut env: JNIEnv,
+        _class: JClass,
+        vin: JString,
+        backup_dir: JString,
+    ) -> jstring {
+        let v = get_str(&mut env, vin);
+        let d = get_str(&mut env, backup_dir);
+        env.new_string(list_nbt_session_backups_json(&v, &d))
+            .unwrap()
+            .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativePrepareNbtAppInstall(
+        mut env: JNIEnv,
+        _class: JClass,
+        vin: JString,
+        head_unit_ip: JString,
+        target: JString,
+        resolution: JString,
+        firmware: JString,
+        app_ids_csv: JString,
+        split_node_omap: jni::sys::jboolean,
+        backup_dir: JString,
+    ) -> jstring {
+        let v = get_str(&mut env, vin);
+        let hu = get_str(&mut env, head_unit_ip);
+        let t = get_str(&mut env, target);
+        let r = get_str(&mut env, resolution);
+        let f = get_str(&mut env, firmware);
+        let apps = get_str(&mut env, app_ids_csv);
+        let d = get_str(&mut env, backup_dir);
+        env.new_string(prepare_nbt_app_install_json(
+            &v,
+            &hu,
+            &t,
+            &r,
+            &f,
+            &apps,
+            split_node_omap != 0,
+            &d,
+        ))
+        .unwrap()
+        .into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_handos_bmw_HandosBridge_nativePrepareNbtAppUninstall(
+        mut env: JNIEnv,
+        _class: JClass,
+        vin: JString,
+        head_unit_ip: JString,
+        target: JString,
+        resolution: JString,
+        firmware: JString,
+        app_ids_csv: JString,
+        split_node_omap: jni::sys::jboolean,
+        backup_dir: JString,
+    ) -> jstring {
+        let v = get_str(&mut env, vin);
+        let hu = get_str(&mut env, head_unit_ip);
+        let t = get_str(&mut env, target);
+        let r = get_str(&mut env, resolution);
+        let f = get_str(&mut env, firmware);
+        let apps = get_str(&mut env, app_ids_csv);
+        let d = get_str(&mut env, backup_dir);
+        env.new_string(prepare_nbt_app_uninstall_json(
+            &v,
+            &hu,
+            &t,
+            &r,
+            &f,
+            &apps,
+            split_node_omap != 0,
+            &d,
+        ))
+        .unwrap()
+        .into_raw()
     }
 }

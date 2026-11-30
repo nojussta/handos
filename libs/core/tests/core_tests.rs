@@ -555,3 +555,150 @@ fn blocks_coding_when_engine_running_or_cross_ecu_restore() {
         .unwrap_err();
     assert!(matches!(err, HandosError::UnsafeVehicleState { .. }));
 }
+
+#[test]
+fn idrive_deck_catalog_and_selection_validation() {
+    use handos_core::{idrive_deck_catalog, validate_app_selection};
+
+    let catalog = idrive_deck_catalog();
+    assert!(catalog.len() >= 12);
+    assert!(catalog.iter().any(|a| a.id == "boostdeck"));
+    assert!(catalog.iter().any(|a| a.id == "mhd_suite"));
+    assert!(catalog.iter().any(|a| a.id == "bootmod3_suite"));
+    assert!(catalog.iter().any(|a| a.id == "mg_flasher"));
+    assert!(catalog.iter().any(|a| a.id == "launchdeck" && a.connector_id == Some(120)));
+
+    // Empty selection rejected
+    assert!(validate_app_selection(&[]).is_err());
+
+    // Multiple tuning suites rejected
+    let multi_tune = vec!["boostdeck".to_string(), "mhd_suite".to_string(), "bootmod3_suite".to_string()];
+    assert!(validate_app_selection(&multi_tune).is_err());
+
+    // Valid selection with one tuning suite passes
+    let valid = vec!["boostdeck".to_string(), "shiftdeck".to_string(), "mhd_suite".to_string()];
+    let selected = validate_app_selection(&valid).unwrap();
+    assert_eq!(selected.len(), 3);
+}
+
+#[test]
+fn nbt_ssh_probe_detects_banner_and_closed_port() {
+    use handos_core::{check_nbt_ssh_status, SshEnablementState};
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(b"SSH-2.0-OpenSSH_7.9\r\n");
+        }
+    });
+
+    let status = check_nbt_ssh_status(&addr.to_string(), Duration::from_secs(2));
+    handle.join().unwrap();
+    assert!(status.port_open);
+    assert_eq!(status.state, SshEnablementState::OpenVerified);
+    assert_eq!(status.ssh_banner.as_deref(), Some("SSH-2.0-OpenSSH_7.9"));
+
+    let closed = check_nbt_ssh_status("127.0.0.1:1", Duration::from_millis(300));
+    assert!(!closed.port_open);
+    assert_eq!(closed.state, SshEnablementState::Locked);
+}
+
+#[test]
+fn nbt_apps_always_create_pre_session_backup_and_stage_commands() {
+    use handos_core::{
+        list_nbt_session_backups, load_nbt_session_backup, prepare_nbt_app_install,
+        prepare_nbt_app_uninstall, DisplayResolution, HeadUnitTarget,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let apps = vec!["boostdeck".to_string(), "mhd_suite".to_string()];
+
+    let install_report = prepare_nbt_app_install(
+        dir.path(),
+        "WBA3A5C50DF123456",
+        "169.254.199.99",
+        HeadUnitTarget::NbtEvoFullscreen,
+        DisplayResolution::R1280x480,
+        Some("NBTevo_N18032I"),
+        &apps,
+        true,
+        Some(&MockSsh { open: true }),
+    )
+    .unwrap();
+
+    assert!(install_report.ready_for_remote_deploy);
+    assert_eq!(install_report.operation, "install");
+    assert!(std::path::Path::new(&install_report.session_backup.local_snapshot_path).exists());
+    assert!(install_report
+        .staged_commands
+        .iter()
+        .any(|c| c.contains("on -f hu-omap")));
+
+    let uninstall_report = prepare_nbt_app_uninstall(
+        dir.path(),
+        "WBA3A5C50DF123456",
+        "169.254.199.99",
+        HeadUnitTarget::NbtEvoFullscreen,
+        DisplayResolution::R1280x480,
+        Some("NBTevo_N18032I"),
+        &["boostdeck".to_string()],
+        false,
+        Some(&MockSsh { open: true }),
+    )
+    .unwrap();
+    assert_eq!(uninstall_report.operation, "uninstall");
+
+    let saved = list_nbt_session_backups(dir.path(), "WBA3A5C50DF123456").unwrap();
+    assert_eq!(saved.len(), 2);
+    let loaded = load_nbt_session_backup(&saved[0].local_snapshot_path).unwrap();
+    assert_eq!(loaded.vin, "WBA3A5C50DF123456");
+}
+
+#[test]
+fn nbt_apps_ffi_json_endpoints_work() {
+    use handos_core::ffi::{
+        list_idrive_deck_apps_json, list_nbt_session_backups_json, prepare_nbt_app_install_json,
+        start_nbt_session_backup_json,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let dir_str = dir.path().to_string_lossy().to_string();
+
+    let catalog_raw = list_idrive_deck_apps_json();
+    let catalog_val: serde_json::Value = serde_json::from_str(&catalog_raw).unwrap();
+    assert_eq!(catalog_val["ok"], true);
+    assert!(catalog_val["data"].as_array().unwrap().len() >= 12);
+
+    let session_raw = start_nbt_session_backup_json(
+        "",
+        "WBA8E9C50GK000001",
+        "169.254.199.99",
+        "nbt_evo_fullscreen",
+        "NBTevo_Y21432J",
+        &dir_str,
+    );
+    let session_val: serde_json::Value = serde_json::from_str(&session_raw).unwrap();
+    assert_eq!(session_val["ok"], true);
+
+    let install_raw = prepare_nbt_app_install_json(
+        "WBA8E9C50GK000001",
+        "169.254.199.99",
+        "nbt_evo_fullscreen",
+        "1280x480",
+        "NBTevo_Y21432J",
+        "boostdeck,shiftdeck",
+        true,
+        &dir_str,
+    );
+    let install_val: serde_json::Value = serde_json::from_str(&install_raw).unwrap();
+    assert_eq!(install_val["ok"], true);
+
+    let list_raw = list_nbt_session_backups_json("WBA8E9C50GK000001", &dir_str);
+    let list_val: serde_json::Value = serde_json::from_str(&list_raw).unwrap();
+    assert_eq!(list_val["ok"], true);
+    assert_eq!(list_val["data"].as_array().unwrap().len(), 2);
+}
