@@ -1,0 +1,13 @@
+{
+  "idrive_deck": {
+    "repo": "inotbarnacle/iDriveDeck",
+    "tag": "installer-v0.7.19",
+    "release_url": "https://github.com/inotbarnacle/iDriveDeck/releases/tag/installer-v0.7.19"
+  },
+  "bavarian_ssh_android_apk": {
+    "url": "https://ssh.bavarian-aa.uk/downloads/bavarian-ssh-client-android.apk",
+    "sha256": "",
+    "etag": "",
+    "last_modified": ""
+  }
+}

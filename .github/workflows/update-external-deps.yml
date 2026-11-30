@@ -1,0 +1,45 @@
+name: Update External Dependencies
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check-external-deps:
+    name: Check Upstream iDriveDeck & Bavarian APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check external dependencies
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/check_external_deps.py
+
+      - uses: ./.github/actions/setup-rust
+        if: steps.check.outputs.updated == 'true'
+
+      - name: Verify core tests pass
+        if: steps.check.outputs.updated == 'true'
+        run: cargo test -p handos-core
+
+      - name: Create Pull Request
+        if: steps.check.outputs.updated == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          commit-message: "chore(deps): update external NBT EVO dependencies"
+          branch: chore/update-external-deps
+          delete-branch: true
+          title: "chore(deps): update external NBT EVO dependencies"
+          body: |
+            Automated weekly check detected upstream updates for external dependencies:
+
+            ${{ steps.check.outputs.summary }}
+
+            Please review and test before merging.

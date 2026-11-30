@@ -34,17 +34,42 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      - name: Check signing secrets
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${{ runner.temp }}/release-keystore.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "variant=Release" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "variant=Debug" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: ./.github/actions/build-android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.signed == 'true' && format('{0}/release-keystore.jks', runner.temp) || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         with:
-          variant: Debug
+          variant: ${{ steps.signing.outputs.variant }}
 
       - name: Rename APK for release
-        run: cp apps/android/app/build/outputs/apk/debug/app-debug.apk handos-android-alpha.apk
+        run: |
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            cp apps/android/app/build/outputs/apk/release/app-release.apk handos-android-release.apk
+          else
+            cp apps/android/app/build/outputs/apk/debug/app-debug.apk handos-android-alpha.apk
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
           name: handos-android-apk
-          path: handos-android-alpha.apk
+          path: handos-android-*.apk
 
   publish:
     name: Publish GitHub Release
