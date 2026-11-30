@@ -146,6 +146,7 @@ fun NbtAppsSection(
     activeHost: String,
     batteryVoltage: Double?,
     backupDir: String,
+    demoMode: Boolean = false,
     onStatusMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -161,6 +162,8 @@ fun NbtAppsSection(
 
     var sshStatus by remember { mutableStateOf<NbtSshStatusUi?>(null) }
     var sshUnlockLogs by remember { mutableStateOf<List<String>>(emptyList()) }
+    var demoSshUnlocked by remember { mutableStateOf(false) }
+    var demoInstalledPlugins by remember { mutableStateOf(listOf("BoostDeck")) }
     var inspection by remember { mutableStateOf<HeadUnitInspectionUi?>(null) }
     var sessionBackups by remember { mutableStateOf<List<NbtSessionBackupUi>>(emptyList()) }
     var currentSessionBackup by remember { mutableStateOf<NbtSessionBackupUi?>(null) }
@@ -243,6 +246,7 @@ fun NbtAppsSection(
     var selectedTuningSuite by remember { mutableStateOf("mhd_suite") }
 
     fun refreshSessionBackups() {
+        if (demoMode) return
         if (HandosBridge.isNativeLoaded) {
             runCatching {
                 val resp = JSONObject(HandosBridge.nativeListNbtSessionBackups(activeVin, backupDir))
@@ -270,7 +274,20 @@ fun NbtAppsSection(
         scope.launch {
             busy = true
             val created = withContext(Dispatchers.IO) {
-                if (HandosBridge.isNativeLoaded) {
+                if (demoMode) {
+                    val ts = System.currentTimeMillis().toString()
+                    val rec = NbtSessionBackupUi(
+                        sessionId = "nbt_demo_$ts",
+                        vin = activeVin,
+                        timestamp = ts,
+                        target = targetMode,
+                        operation = "demo_session_start",
+                        remoteBackupDir = "/var/opt/hmi/data/ID5/PluginBackups/$ts",
+                        localSnapshotPath = "$backupDir/nbt_sessions/$activeVin/nbt_demo_$ts.json",
+                        ecuBackupPath = "$backupDir/$activeVin/HU_NBT_demo.trc",
+                    )
+                    Result.success(rec)
+                } else if (HandosBridge.isNativeLoaded) {
                     val resp = JSONObject(
                         HandosBridge.nativeStartNbtSessionBackup(
                             activeHost,
@@ -328,8 +345,12 @@ fun NbtAppsSection(
             }
             created.onSuccess { rec ->
                 currentSessionBackup = rec
-                refreshSessionBackups()
-                val msg = "Backup saved: ${rec.sessionId}"
+                if (demoMode) {
+                    sessionBackups = (listOf(rec) + sessionBackups).distinctBy { it.sessionId }
+                } else {
+                    refreshSessionBackups()
+                }
+                val msg = if (demoMode) "Demo backup saved: ${rec.sessionId}" else "Backup saved: ${rec.sessionId}"
                 backupFeedbackText = msg
                 onStatusMessage(msg)
             }.onFailure { err ->
@@ -352,7 +373,26 @@ fun NbtAppsSection(
         scope.launch {
             busy = true
             val result = withContext(Dispatchers.IO) {
-                if (HandosBridge.isNativeLoaded) {
+                if (demoMode) {
+                    val addr = if (headUnitIp.contains(':')) headUnitIp else "$headUnitIp:22"
+                    if (demoSshUnlocked) {
+                        NbtSshStatusUi(
+                            address = addr,
+                            portOpen = true,
+                            banner = "SSH-2.0-OpenSSH_7.9 QNX (Demo)",
+                            stateLabel = "open_verified",
+                            notes = listOf("Demo mode: SSH daemon banner verified on $addr."),
+                        )
+                    } else {
+                        NbtSshStatusUi(
+                            address = addr,
+                            portOpen = false,
+                            banner = null,
+                            stateLabel = "locked",
+                            notes = listOf("Demo mode: Port 22 locked. Tap 'Unlock SSH' to simulate."),
+                        )
+                    }
+                } else if (HandosBridge.isNativeLoaded) {
                     val resp = JSONObject(HandosBridge.nativeCheckNbtSsh(headUnitIp))
                     if (resp.optBoolean("ok")) {
                         val o = resp.getJSONObject("data")
@@ -398,6 +438,18 @@ fun NbtAppsSection(
     fun enableSshInApp() {
         scope.launch {
             busy = true
+            if (demoMode) {
+                sshUnlockLogs = listOf(
+                    "Demo: Probing ENET link-local interface...",
+                    "Demo: Authenticating with head unit ($headUnitIp)...",
+                    "Demo: Temporary SSH daemon started on port 22.",
+                )
+                demoSshUnlocked = true
+                busy = false
+                onStatusMessage("Demo: SSH enabled on $headUnitIp.")
+                checkSsh()
+                return@launch
+            }
             sshUnlockLogs = listOf("Starting SSH unlock...")
             onStatusMessage("Enabling SSH on head unit...")
             val client = runCatching {
@@ -468,7 +520,20 @@ fun NbtAppsSection(
         scope.launch {
             busy = true
             withContext(Dispatchers.IO) {
-                if (HandosBridge.isNativeLoaded) {
+                if (demoMode) {
+                    val fp = "SHA256:demo-nbt-evo-fingerprint"
+                    if (expectedFingerprint.isBlank()) expectedFingerprint = fp
+                    firmwareText = "NBTevo_Y21432J"
+                    splitNodeOmap = true
+                    inspection = HeadUnitInspectionUi(
+                        uname = "QNX hu-nbt2 6.5.0 armle (Demo)",
+                        splitNodeOmap = true,
+                        firmware = "NBTevo_Y21432J",
+                        fingerprint = fp,
+                        installedPlugins = demoInstalledPlugins,
+                    )
+                    onStatusMessage("Demo: Head unit inspected (${demoInstalledPlugins.size} plugin(s) found).")
+                } else if (HandosBridge.isNativeLoaded) {
                     val resp = JSONObject(
                         HandosBridge.nativeInspectNbtHeadUnit(headUnitIp, sshPassword, expectedFingerprint),
                     )
@@ -586,7 +651,29 @@ fun NbtAppsSection(
                 ),
             )
             withContext(Dispatchers.IO) {
-                if (HandosBridge.isNativeLoaded) {
+                if (demoMode) {
+                    val folders = combined.mapNotNull { id ->
+                        catalog.find { it.id == id }?.pluginFolder
+                    }
+                    demoInstalledPlugins = if (install) {
+                        (demoInstalledPlugins + folders).distinct()
+                    } else {
+                        demoInstalledPlugins.filterNot { it in folders }
+                    }
+                    inspection = inspection?.copy(installedPlugins = demoInstalledPlugins)
+                    val summaryMsg = "Demo: ${if (install) "Installed" else "Removed"} ${folders.joinToString(", ")}."
+                    opDialog = NbtOpDialogState(
+                        title = actionLabel,
+                        inProgress = false,
+                        lines = listOf(
+                            "1. Pre-session NBT backup saved (demo).",
+                            "2. SSH session verified on $headUnitIp.",
+                            if (install) "3. Verified SHA-256 & deployed to /var/opt/hmi/data/ID5/Plugins."
+                            else "3. Archived & removed plugins from /var/opt/hmi/data/ID5/Plugins.",
+                        ),
+                    )
+                    onStatusMessage(summaryMsg)
+                } else if (HandosBridge.isNativeLoaded) {
                     if (install) {
                         val raw = HandosBridge.nativeDeployIdriveDeckLive(
                             activeVin,
@@ -660,7 +747,21 @@ fun NbtAppsSection(
                 ),
             )
             withContext(Dispatchers.IO) {
-                if (HandosBridge.isNativeLoaded) {
+                if (demoMode) {
+                    val folderName = customPluginFolder.ifBlank { "CustomPlugin" }
+                    demoInstalledPlugins = (demoInstalledPlugins + folderName).distinct()
+                    inspection = inspection?.copy(installedPlugins = demoInstalledPlugins)
+                    opDialog = NbtOpDialogState(
+                        title = "Custom app '$folderName'",
+                        inProgress = false,
+                        lines = listOf(
+                            "1. Pre-session NBT backup saved (demo).",
+                            "2. SSH session verified on $headUnitIp.",
+                            "3. Staged & verified custom bundle in /var/opt/hmi/data/ID5/Plugins/$folderName.",
+                        ),
+                    )
+                    onStatusMessage("Demo: Custom app '$folderName' installed.")
+                } else if (HandosBridge.isNativeLoaded) {
                     val raw = HandosBridge.nativeDeployCustomNbtAppLive(
                         activeVin,
                         headUnitIp,
