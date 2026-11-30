@@ -59,7 +59,7 @@ private fun detectCarNetwork(context: Context): CarNetwork? {
                 val addr = la.address as? Inet4Address ?: continue
                 if (addr.isLinkLocalAddress) {
                     return CarNetwork(
-                        handle = network.networkHandle,
+                        handle = network.networkHandle.toULong(),
                         interfaceName = lp.interfaceName ?: "eth0",
                         address = addr.hostAddress ?: continue,
                         prefix = la.prefixLength.toUByte(),
@@ -348,6 +348,53 @@ fun NbtAppsSection(
         }
     }
 
+    fun checkSsh() {
+        scope.launch {
+            busy = true
+            val result = withContext(Dispatchers.IO) {
+                if (HandosBridge.isNativeLoaded) {
+                    val resp = JSONObject(HandosBridge.nativeCheckNbtSsh(headUnitIp))
+                    if (resp.optBoolean("ok")) {
+                        val o = resp.getJSONObject("data")
+                        val notesArr = o.optJSONArray("notes") ?: JSONArray()
+                        val notes = (0 until notesArr.length()).map { notesArr.getString(it) }
+                        NbtSshStatusUi(
+                            address = o.getString("address"),
+                            portOpen = o.getBoolean("port_open"),
+                            banner = o.optString("ssh_banner").takeIf { it.isNotBlank() && it != "null" },
+                            stateLabel = o.getString("state"),
+                            notes = notes,
+                        )
+                    } else {
+                        NbtSshStatusUi(headUnitIp, false, null, "locked", listOf(resp.optString("error")))
+                    }
+                } else {
+                    val addr = if (headUnitIp.contains(':')) headUnitIp else "$headUnitIp:22"
+                    val host = addr.substringBefore(':')
+                    val port = addr.substringAfter(':', "22").toIntOrNull() ?: 22
+                    val open = runCatching {
+                        Socket().use { s ->
+                            s.connect(InetSocketAddress(host, port), 1500)
+                            true
+                        }
+                    }.getOrDefault(false)
+                    NbtSshStatusUi(
+                        address = addr,
+                        portOpen = open,
+                        banner = null,
+                        stateLabel = if (open) "open_unverified" else "locked",
+                        notes = listOf(if (open) "Port 22 reachable on $addr." else "Port 22 closed."),
+                    )
+                }
+            }
+            sshStatus = result
+            onStatusMessage(
+                if (result.portOpen) "NBT SSH open on ${result.address}" else "NBT SSH locked on ${result.address}",
+            )
+            busy = false
+        }
+    }
+
     fun enableSshInApp() {
         scope.launch {
             busy = true
@@ -414,53 +461,6 @@ fun NbtAppsSection(
                 onStatusMessage("Enable SSH failed: ${err.message}")
                 busy = false
             }
-        }
-    }
-
-    fun checkSsh() {
-        scope.launch {
-            busy = true
-            val result = withContext(Dispatchers.IO) {
-                if (HandosBridge.isNativeLoaded) {
-                    val resp = JSONObject(HandosBridge.nativeCheckNbtSsh(headUnitIp))
-                    if (resp.optBoolean("ok")) {
-                        val o = resp.getJSONObject("data")
-                        val notesArr = o.optJSONArray("notes") ?: JSONArray()
-                        val notes = (0 until notesArr.length()).map { notesArr.getString(it) }
-                        NbtSshStatusUi(
-                            address = o.getString("address"),
-                            portOpen = o.getBoolean("port_open"),
-                            banner = o.optString("ssh_banner").takeIf { it.isNotBlank() && it != "null" },
-                            stateLabel = o.getString("state"),
-                            notes = notes,
-                        )
-                    } else {
-                        NbtSshStatusUi(headUnitIp, false, null, "locked", listOf(resp.optString("error")))
-                    }
-                } else {
-                    val addr = if (headUnitIp.contains(':')) headUnitIp else "$headUnitIp:22"
-                    val host = addr.substringBefore(':')
-                    val port = addr.substringAfter(':', "22").toIntOrNull() ?: 22
-                    val open = runCatching {
-                        Socket().use { s ->
-                            s.connect(InetSocketAddress(host, port), 1500)
-                            true
-                        }
-                    }.getOrDefault(false)
-                    NbtSshStatusUi(
-                        address = addr,
-                        portOpen = open,
-                        banner = null,
-                        stateLabel = if (open) "open_unverified" else "locked",
-                        notes = listOf(if (open) "Port 22 reachable on $addr." else "Port 22 closed."),
-                    )
-                }
-            }
-            sshStatus = result
-            onStatusMessage(
-                if (result.portOpen) "NBT SSH open on ${result.address}" else "NBT SSH locked on ${result.address}",
-            )
-            busy = false
         }
     }
 
