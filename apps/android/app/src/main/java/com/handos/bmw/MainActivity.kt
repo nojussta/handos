@@ -422,6 +422,15 @@ fun HandosApp(
         selectedTab = 1
     }
 
+    fun stopDemoSimulation() {
+        demoMode = false
+        isLogging = false
+        scannedVehicle = null
+        dtcs = emptyList()
+        backups = emptyList()
+        statusText = "Exited demo mode."
+    }
+
     fun executeCodingFlow(item: CodingItemUi, enable: Boolean) {
         val actionLabel = if (enable) "Enabling" else "Turning off"
         val baseSteps = listOf(
@@ -751,6 +760,31 @@ fun HandosApp(
                         )
                     }
                     HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Demo Simulation", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (demoMode) {
+                                    "Simulated F30 vehicle active without a physical adapter."
+                                } else {
+                                    "Enable a simulated F30 vehicle for offline testing."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = demoMode,
+                            onCheckedChange = { enabled ->
+                                if (enabled) startDemoSimulation() else stopDemoSimulation()
+                            },
+                        )
+                    }
+                    HorizontalDivider()
                     Text("Safety Protections", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     Text(
                         "- Minimum Voltage Guard: 11.5V\n- Automatic VIN backup before every write\n- Post-write verification & auto-rollback",
@@ -862,14 +896,7 @@ fun HandosApp(
                 actions = {
                     if (demoMode) {
                         AssistChip(
-                            onClick = {
-                                demoMode = false
-                                isLogging = false
-                                scannedVehicle = null
-                                dtcs = emptyList()
-                                backups = emptyList()
-                                statusText = "Exited demo mode."
-                            },
+                            onClick = { stopDemoSimulation() },
                             label = { Text("DEMO") },
                         )
                     }
