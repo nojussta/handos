@@ -419,7 +419,6 @@ fun HandosApp(
             DtcUi("HU_NBT", "30FF", "Boost pressure below target (underboost)", active = false),
         )
         statusText = "Demo simulation active: ${demoVehicle.chassis} (${demoVehicle.vin})."
-        selectedTab = 1
     }
 
     fun stopDemoSimulation() {
@@ -1179,15 +1178,17 @@ fun HandosApp(
                                         Spacer(Modifier.width(8.dp))
                                         Text("Connect & Scan Vehicle")
                                     }
-                                    OutlinedButton(
-                                        enabled = !busy,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                                        onClick = { startDemoSimulation() },
-                                    ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Run Demo Simulation (F30)")
+                                    if (demoMode) {
+                                        OutlinedButton(
+                                            enabled = !busy,
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                                            onClick = { startDemoSimulation() },
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Run Demo Simulation (F30)")
+                                        }
                                     }
                                 }
                             }
