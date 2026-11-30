@@ -1,6 +1,9 @@
 package com.handos.bmw
 
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,24 +23,68 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.Inet4Address
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
-import java.security.MessageDigest
+import uniffi.bavarian_client_android.CarNetwork
+import uniffi.bavarian_client_android.Client
+import uniffi.bavarian_client_android.LineKind
+import uniffi.bavarian_client_android.Listener
 
-private const val BAVARIAN_SSH_PACKAGE = "uk.bavarian_aa.sshclient"
-private const val BAVARIAN_SSH_ASSET = "bavarian-ssh-client-android.apk"
-private const val BAVARIAN_SSH_EXPECTED_SHA256 =
-    "b621bc40bce572adb7354973964cdc6596bed48f949d274650780dcfd7bf2c47"
 private const val IDRVEDECK_REPO_URL = "https://github.com/inotbarnacle/iDriveDeck"
 private const val IDRVEDECK_RELEASE_URL =
     "https://github.com/inotbarnacle/iDriveDeck/releases/tag/installer-v0.7.19"
+
+private fun detectCarNetwork(context: Context): CarNetwork? {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    if (cm != null) {
+        for (network in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)
+            ) {
+                continue
+            }
+            val lp = cm.getLinkProperties(network) ?: continue
+            for (la in lp.linkAddresses) {
+                val addr = la.address as? Inet4Address ?: continue
+                if (addr.isLinkLocalAddress) {
+                    return CarNetwork(
+                        handle = network.networkHandle,
+                        interfaceName = lp.interfaceName ?: "eth0",
+                        address = addr.hostAddress ?: continue,
+                        prefix = la.prefixLength.toUByte(),
+                    )
+                }
+            }
+        }
+    }
+
+    val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
+    while (ifaces.hasMoreElements()) {
+        val iface = ifaces.nextElement()
+        if (!iface.isUp || iface.isLoopback) continue
+        for (ia in iface.interfaceAddresses) {
+            val addr = ia.address as? Inet4Address ?: continue
+            if (addr.isLinkLocalAddress) {
+                return CarNetwork(
+                    handle = null,
+                    interfaceName = iface.name,
+                    address = addr.hostAddress ?: continue,
+                    prefix = ia.networkPrefixLength.toUShort().toUByte(),
+                )
+            }
+        }
+    }
+    return null
+}
 
 data class IdriveDeckAppUi(
     val id: String,
@@ -111,6 +158,7 @@ fun NbtAppsSection(
     var splitNodeOmap by remember { mutableStateOf(true) }
 
     var sshStatus by remember { mutableStateOf<NbtSshStatusUi?>(null) }
+    var sshUnlockLogs by remember { mutableStateOf<List<String>>(emptyList()) }
     var inspection by remember { mutableStateOf<HeadUnitInspectionUi?>(null) }
     var sessionBackups by remember { mutableStateOf<List<NbtSessionBackupUi>>(emptyList()) }
     var currentSessionBackup by remember { mutableStateOf<NbtSessionBackupUi?>(null) }
@@ -292,55 +340,72 @@ fun NbtAppsSection(
         }
     }
 
-    fun launchOrInstallBundledBavarianSsh() {
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(BAVARIAN_SSH_PACKAGE)
-        if (launchIntent != null) {
-            context.startActivity(launchIntent)
-            onStatusMessage("Launched installed Bavarian SSH Client.")
-            return
-        }
-
+    fun enableSshInApp() {
         scope.launch {
             busy = true
-            val installRes = withContext(Dispatchers.IO) {
-                runCatching {
-                    val apkDir = File(context.filesDir, "apks").apply { mkdirs() }
-                    val apkFile = File(apkDir, BAVARIAN_SSH_ASSET)
-                    context.assets.open(BAVARIAN_SSH_ASSET).use { input ->
-                        apkFile.outputStream().use { output -> input.copyTo(output) }
+            sshUnlockLogs = listOf("Starting SSH unlock...")
+            onStatusMessage("Enabling SSH on head unit...")
+            val client = runCatching {
+                withContext(Dispatchers.IO) {
+                    Client(server = null, insecure = false).apply {
+                        setCarNetwork(detectCarNetwork(context))
                     }
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    apkFile.inputStream().use { stream ->
-                        val buf = ByteArray(8192)
-                        while (true) {
-                            val read = stream.read(buf)
-                            if (read <= 0) break
-                            digest.update(buf, 0, read)
+                }
+            }.getOrElse { err ->
+                sshUnlockLogs = sshUnlockLogs + "Error: ${err.message}"
+                onStatusMessage("SSH client error: ${err.message}")
+                busy = false
+                return@launch
+            }
+
+            val listener = object : Listener {
+                override fun line(kind: LineKind, text: String) {
+                    scope.launch(Dispatchers.Main) {
+                        sshUnlockLogs = (sshUnlockLogs + text).takeLast(12)
+                    }
+                }
+
+                override fun pairingCode(code: String) {}
+
+                override fun headUnitReported(ip: String) {
+                    scope.launch(Dispatchers.Main) {
+                        if (ip.isNotBlank()) headUnitIp = ip
+                    }
+                }
+
+                override fun headUnit(ip: String) {
+                    scope.launch(Dispatchers.Main) {
+                        if (ip.isNotBlank()) headUnitIp = ip
+                    }
+                }
+
+                override fun agentInstalled(version: String) {}
+                override fun agentDiffers(installed: String?, download: String) {}
+
+                override fun done(success: Boolean) {
+                    scope.launch(Dispatchers.Main) {
+                        client.destroy()
+                        busy = false
+                        if (success) {
+                            onStatusMessage("SSH enabled on $headUnitIp. Verifying Port 22...")
+                            checkSsh()
+                        } else {
+                            onStatusMessage("SSH enablement did not complete. Check log above.")
                         }
                     }
-                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (actualSha != BAVARIAN_SSH_EXPECTED_SHA256) {
-                        error("Bundled Bavarian SSH APK SHA-256 mismatch: $actualSha")
-                    }
-                    apkFile
                 }
             }
-            installRes.onSuccess { apkFile ->
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    apkFile,
-                )
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    client.enableSsh(headUnitIp.trim().ifEmpty { null }, listener)
                 }
-                context.startActivity(intent)
-                onStatusMessage("Installing bundled Bavarian SSH Client (SHA-256 verified).")
             }.onFailure { err ->
-                onStatusMessage("Failed to extract bundled Bavarian SSH APK: ${err.message}")
+                client.destroy()
+                sshUnlockLogs = sshUnlockLogs + "Failed: ${err.message}"
+                onStatusMessage("Enable SSH failed: ${err.message}")
+                busy = false
             }
-            busy = false
         }
     }
 
@@ -666,7 +731,7 @@ fun NbtAppsSection(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             enabled = !busy,
-                            onClick = { launchOrInstallBundledBavarianSsh() },
+                            onClick = { enableSshInApp() },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f),
                         ) {
@@ -683,6 +748,19 @@ fun NbtAppsSection(
                             Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Verify SSH", maxLines = 1)
+                        }
+                    }
+                    if (sshUnlockLogs.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                sshUnlockLogs.forEach { logLine ->
+                                    Text(logLine, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                         }
                     }
                     FilledTonalButton(
