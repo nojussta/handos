@@ -1,6 +1,8 @@
 package com.handos.bmw
 
-import android.content.Intent
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,24 +22,71 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.Inet4Address
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
-import java.security.MessageDigest
+import uniffi.bavarian_client_android.CarNetwork
+import uniffi.bavarian_client_android.Client
+import uniffi.bavarian_client_android.LineKind
+import uniffi.bavarian_client_android.Listener
 
-private const val BAVARIAN_SSH_PACKAGE = "uk.bavarian_aa.sshclient"
-private const val BAVARIAN_SSH_ASSET = "bavarian-ssh-client-android.apk"
-private const val BAVARIAN_SSH_EXPECTED_SHA256 =
-    "b621bc40bce572adb7354973964cdc6596bed48f949d274650780dcfd7bf2c47"
-private const val IDRVEDECK_REPO_URL = "https://github.com/inotbarnacle/iDriveDeck"
-private const val IDRVEDECK_RELEASE_URL =
-    "https://github.com/inotbarnacle/iDriveDeck/releases/tag/installer-v0.7.19"
+data class NbtOpDialogState(
+    val title: String,
+    val inProgress: Boolean,
+    val lines: List<String>,
+    val error: String? = null,
+)
+
+private fun detectCarNetwork(context: Context): CarNetwork? {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    if (cm != null) {
+        for (network in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)
+            ) {
+                continue
+            }
+            val lp = cm.getLinkProperties(network) ?: continue
+            for (la in lp.linkAddresses) {
+                val addr = la.address as? Inet4Address ?: continue
+                if (addr.isLinkLocalAddress) {
+                    return CarNetwork(
+                        handle = network.networkHandle,
+                        interfaceName = lp.interfaceName ?: "eth0",
+                        address = addr.hostAddress ?: continue,
+                        prefix = la.prefixLength.toUByte(),
+                    )
+                }
+            }
+        }
+    }
+
+    val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
+    while (ifaces.hasMoreElements()) {
+        val iface = ifaces.nextElement()
+        if (!iface.isUp || iface.isLoopback) continue
+        for (ia in iface.interfaceAddresses) {
+            val addr = ia.address as? Inet4Address ?: continue
+            if (addr.isLinkLocalAddress) {
+                return CarNetwork(
+                    handle = null,
+                    interfaceName = iface.name,
+                    address = addr.hostAddress ?: continue,
+                    prefix = ia.networkPrefixLength.toUShort().toUByte(),
+                )
+            }
+        }
+    }
+    return null
+}
 
 data class IdriveDeckAppUi(
     val id: String,
@@ -111,9 +160,12 @@ fun NbtAppsSection(
     var splitNodeOmap by remember { mutableStateOf(true) }
 
     var sshStatus by remember { mutableStateOf<NbtSshStatusUi?>(null) }
+    var sshUnlockLogs by remember { mutableStateOf<List<String>>(emptyList()) }
     var inspection by remember { mutableStateOf<HeadUnitInspectionUi?>(null) }
     var sessionBackups by remember { mutableStateOf<List<NbtSessionBackupUi>>(emptyList()) }
     var currentSessionBackup by remember { mutableStateOf<NbtSessionBackupUi?>(null) }
+    var backupFeedbackText by remember { mutableStateOf<String?>(null) }
+    var opDialog by remember { mutableStateOf<NbtOpDialogState?>(null) }
     var deployOutputLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var postInstallSteps by remember { mutableStateOf<List<String>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
@@ -277,9 +329,13 @@ fun NbtAppsSection(
             created.onSuccess { rec ->
                 currentSessionBackup = rec
                 refreshSessionBackups()
-                onStatusMessage("Pre-session NBT backup saved: ${rec.sessionId}")
+                val msg = "Backup saved: ${rec.sessionId}"
+                backupFeedbackText = msg
+                onStatusMessage(msg)
             }.onFailure { err ->
-                onStatusMessage("NBT backup error: ${err.message}")
+                val msg = "Backup failed: ${err.message}"
+                backupFeedbackText = msg
+                onStatusMessage(msg)
             }
             busy = false
         }
@@ -292,55 +348,72 @@ fun NbtAppsSection(
         }
     }
 
-    fun launchOrInstallBundledBavarianSsh() {
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(BAVARIAN_SSH_PACKAGE)
-        if (launchIntent != null) {
-            context.startActivity(launchIntent)
-            onStatusMessage("Launched installed Bavarian SSH Client.")
-            return
-        }
-
+    fun enableSshInApp() {
         scope.launch {
             busy = true
-            val installRes = withContext(Dispatchers.IO) {
-                runCatching {
-                    val apkDir = File(context.filesDir, "apks").apply { mkdirs() }
-                    val apkFile = File(apkDir, BAVARIAN_SSH_ASSET)
-                    context.assets.open(BAVARIAN_SSH_ASSET).use { input ->
-                        apkFile.outputStream().use { output -> input.copyTo(output) }
+            sshUnlockLogs = listOf("Starting SSH unlock...")
+            onStatusMessage("Enabling SSH on head unit...")
+            val client = runCatching {
+                withContext(Dispatchers.IO) {
+                    Client(server = null, insecure = false).apply {
+                        setCarNetwork(detectCarNetwork(context))
                     }
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    apkFile.inputStream().use { stream ->
-                        val buf = ByteArray(8192)
-                        while (true) {
-                            val read = stream.read(buf)
-                            if (read <= 0) break
-                            digest.update(buf, 0, read)
+                }
+            }.getOrElse { err ->
+                sshUnlockLogs = sshUnlockLogs + "Error: ${err.message}"
+                onStatusMessage("SSH client error: ${err.message}")
+                busy = false
+                return@launch
+            }
+
+            val listener = object : Listener {
+                override fun line(kind: LineKind, text: String) {
+                    scope.launch(Dispatchers.Main) {
+                        sshUnlockLogs = (sshUnlockLogs + text).takeLast(12)
+                    }
+                }
+
+                override fun pairingCode(code: String) {}
+
+                override fun headUnitReported(ip: String) {
+                    scope.launch(Dispatchers.Main) {
+                        if (ip.isNotBlank()) headUnitIp = ip
+                    }
+                }
+
+                override fun headUnit(ip: String) {
+                    scope.launch(Dispatchers.Main) {
+                        if (ip.isNotBlank()) headUnitIp = ip
+                    }
+                }
+
+                override fun agentInstalled(version: String) {}
+                override fun agentDiffers(installed: String?, download: String) {}
+
+                override fun done(success: Boolean) {
+                    scope.launch(Dispatchers.Main) {
+                        client.destroy()
+                        busy = false
+                        if (success) {
+                            onStatusMessage("SSH enabled on $headUnitIp. Verifying Port 22...")
+                            checkSsh()
+                        } else {
+                            onStatusMessage("SSH enablement did not complete. Check log above.")
                         }
                     }
-                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (actualSha != BAVARIAN_SSH_EXPECTED_SHA256) {
-                        error("Bundled Bavarian SSH APK SHA-256 mismatch: $actualSha")
-                    }
-                    apkFile
                 }
             }
-            installRes.onSuccess { apkFile ->
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    apkFile,
-                )
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    client.enableSsh(headUnitIp.trim().ifEmpty { null }, listener)
                 }
-                context.startActivity(intent)
-                onStatusMessage("Installing bundled Bavarian SSH Client (SHA-256 verified).")
             }.onFailure { err ->
-                onStatusMessage("Failed to extract bundled Bavarian SSH APK: ${err.message}")
+                client.destroy()
+                sshUnlockLogs = sshUnlockLogs + "Failed: ${err.message}"
+                onStatusMessage("Enable SSH failed: ${err.message}")
+                busy = false
             }
-            busy = false
         }
     }
 
@@ -434,7 +507,7 @@ fun NbtAppsSection(
         if (resp.optBoolean("ok")) {
             val d = resp.getJSONObject("data")
             val b = d.getJSONObject("session_backup")
-            currentSessionBackup = NbtSessionBackupUi(
+            val saved = NbtSessionBackupUi(
                 sessionId = b.getString("session_id"),
                 vin = b.getString("vin"),
                 timestamp = b.getString("timestamp"),
@@ -444,29 +517,50 @@ fun NbtAppsSection(
                 localSnapshotPath = b.getString("local_snapshot_path"),
                 ecuBackupPath = b.optString("ecu_backup_path").takeIf { it.isNotBlank() && it != "null" },
             )
+            currentSessionBackup = saved
+            backupFeedbackText = "Backup saved: ${saved.sessionId}"
             val uploaded = d.optJSONArray("uploaded_files") ?: JSONArray()
             val removed = d.optJSONArray("removed_plugins") ?: JSONArray()
             val backedUp = d.optJSONArray("backed_up_plugins") ?: JSONArray()
             val lines = mutableListOf<String>()
-            for (i in 0 until backedUp.length()) lines.add("Backed up: ${backedUp.getString(i)}")
-            for (i in 0 until uploaded.length()) lines.add("Uploaded + verified: ${uploaded.getString(i)}")
+            lines.add("Backup saved: ${saved.sessionId}")
+            for (i in 0 until backedUp.length()) lines.add("Archived previous: ${backedUp.getString(i)}")
+            for (i in 0 until uploaded.length()) lines.add("Installed + verified: ${uploaded.getString(i)}")
             for (i in 0 until removed.length()) lines.add("Removed: ${removed.getString(i)}")
             deployOutputLines = lines
             val stepsArr = d.optJSONArray("post_install_steps") ?: JSONArray()
-            postInstallSteps = (0 until stepsArr.length()).map { stepsArr.getString(it) }
-            onStatusMessage("$actionLabel completed with pre-session backup & SHA-256 verification.")
+            val steps = (0 until stepsArr.length()).map { stepsArr.getString(it) }
+            postInstallSteps = steps
+            opDialog = NbtOpDialogState(
+                title = "$actionLabel Complete",
+                inProgress = false,
+                lines = lines + steps,
+            )
+            onStatusMessage("$actionLabel completed (backup saved: ${saved.sessionId}).")
         } else {
-            onStatusMessage("$actionLabel failed: ${resp.optString("error")}")
+            val err = resp.optString("error", "Unknown error")
+            opDialog = NbtOpDialogState(
+                title = "$actionLabel Failed",
+                inProgress = false,
+                lines = emptyList(),
+                error = err,
+            )
+            onStatusMessage("$actionLabel failed: $err")
         }
     }
 
     fun runIdriveDeckLive(install: Boolean) {
+        val actionLabel = if (install) "iDriveDeck Install" else "iDriveDeck Uninstall"
         if (lowVoltageBlocked) {
-            onStatusMessage("Blocked: battery voltage (${String.format("%.2f", batteryVoltage)}V) is below 12.0V safe threshold.")
+            val msg = "Battery voltage (${String.format("%.2f", batteryVoltage)}V) is below 12.0V safe threshold."
+            opDialog = NbtOpDialogState(actionLabel, false, emptyList(), msg)
+            onStatusMessage("Blocked: $msg")
             return
         }
         if (!parkedSafetyConfirmed) {
-            onStatusMessage("Confirm the parked & ENET safety check before modifying head-unit plugins.")
+            val msg = "Confirm that the car is parked, iDrive is awake, and wired ENET is connected."
+            opDialog = NbtOpDialogState(actionLabel, false, emptyList(), msg)
+            onStatusMessage(msg)
             return
         }
         val combined = buildList {
@@ -474,12 +568,23 @@ fun NbtAppsSection(
             if (selectedTuningSuite.isNotBlank()) add(selectedTuningSuite)
         }.distinct()
         if (combined.isEmpty()) {
-            onStatusMessage("Select at least one iDriveDeck app first.")
+            val msg = "Select at least one app first."
+            opDialog = NbtOpDialogState(actionLabel, false, emptyList(), msg)
+            onStatusMessage(msg)
             return
         }
 
         scope.launch {
             busy = true
+            opDialog = NbtOpDialogState(
+                title = actionLabel,
+                inProgress = true,
+                lines = listOf(
+                    "1. Saving pre-session NBT backup...",
+                    "2. Connecting to $headUnitIp over SSH...",
+                    if (install) "3. Staging & verifying SHA-256 checksums..." else "3. Archiving selected plugins...",
+                ),
+            )
             withContext(Dispatchers.IO) {
                 if (HandosBridge.isNativeLoaded) {
                     if (install) {
@@ -495,7 +600,7 @@ fun NbtAppsSection(
                             backupDir,
                             nbtCacheDir,
                         )
-                        parseLiveDeployResult(raw, "iDriveDeck install")
+                        parseLiveDeployResult(raw, actionLabel)
                     } else {
                         val folders = combined.mapNotNull { id ->
                             catalog.find { it.id == id }?.pluginFolder
@@ -511,8 +616,10 @@ fun NbtAppsSection(
                             splitNodeOmap,
                             backupDir,
                         )
-                        parseLiveDeployResult(raw, "iDriveDeck uninstall")
+                        parseLiveDeployResult(raw, actionLabel)
                     }
+                } else {
+                    opDialog = NbtOpDialogState(actionLabel, false, emptyList(), "Native library not loaded.")
                 }
             }
             refreshSessionBackups()
@@ -521,21 +628,37 @@ fun NbtAppsSection(
     }
 
     fun deployCustomAppLive() {
+        val actionLabel = "Custom App Install"
         if (lowVoltageBlocked) {
-            onStatusMessage("Blocked: battery voltage (${String.format("%.2f", batteryVoltage)}V) is below 12.0V safe threshold.")
+            val msg = "Battery voltage (${String.format("%.2f", batteryVoltage)}V) is below 12.0V safe threshold."
+            opDialog = NbtOpDialogState(actionLabel, false, emptyList(), msg)
+            onStatusMessage("Blocked: $msg")
             return
         }
         if (!parkedSafetyConfirmed) {
-            onStatusMessage("Confirm the parked & ENET safety check before modifying head-unit plugins.")
+            val msg = "Confirm that the car is parked, iDrive is awake, and wired ENET is connected."
+            opDialog = NbtOpDialogState(actionLabel, false, emptyList(), msg)
+            onStatusMessage(msg)
             return
         }
         val zipPath = customZipLocalPath
         if (zipPath.isNullOrBlank()) {
-            onStatusMessage("Choose a custom app .zip bundle first.")
+            val msg = "Choose a custom app .zip bundle first."
+            opDialog = NbtOpDialogState(actionLabel, false, emptyList(), msg)
+            onStatusMessage(msg)
             return
         }
         scope.launch {
             busy = true
+            opDialog = NbtOpDialogState(
+                title = "Installing $customPluginFolder",
+                inProgress = true,
+                lines = listOf(
+                    "1. Saving pre-session NBT backup...",
+                    "2. Connecting to $headUnitIp over SSH...",
+                    "3. Staging & verifying SHA-256 checksums...",
+                ),
+            )
             withContext(Dispatchers.IO) {
                 if (HandosBridge.isNativeLoaded) {
                     val raw = HandosBridge.nativeDeployCustomNbtAppLive(
@@ -550,7 +673,9 @@ fun NbtAppsSection(
                         backupDir,
                         customStagingDir,
                     )
-                    parseLiveDeployResult(raw, "Custom app '${customPluginFolder}' deploy")
+                    parseLiveDeployResult(raw, "Custom app '$customPluginFolder'")
+                } else {
+                    opDialog = NbtOpDialogState(actionLabel, false, emptyList(), "Native library not loaded.")
                 }
             }
             refreshSessionBackups()
@@ -558,10 +683,40 @@ fun NbtAppsSection(
         }
     }
 
-    fun openUrl(url: String) {
-        runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }
+    opDialog?.let { dlg ->
+        AlertDialog(
+            onDismissRequest = { if (!dlg.inProgress) opDialog = null },
+            title = { Text(dlg.title, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (dlg.inProgress) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    dlg.error?.let { err ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                    dlg.lines.forEach { line ->
+                        Text(line, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                if (!dlg.inProgress) {
+                    Button(onClick = { opDialog = null }) { Text("Done") }
+                }
+            },
+        )
     }
 
     LazyColumn(
@@ -627,6 +782,25 @@ fun NbtAppsSection(
                         Spacer(Modifier.width(8.dp))
                         Text("Save Backup Now", maxLines = 1)
                     }
+                    backupFeedbackText?.let { fb ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                fb,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -666,7 +840,7 @@ fun NbtAppsSection(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             enabled = !busy,
-                            onClick = { launchOrInstallBundledBavarianSsh() },
+                            onClick = { enableSshInApp() },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f),
                         ) {
@@ -683,6 +857,19 @@ fun NbtAppsSection(
                             Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Verify SSH", maxLines = 1)
+                        }
+                    }
+                    if (sshUnlockLogs.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                sshUnlockLogs.forEach { logLine ->
+                                    Text(logLine, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                         }
                     }
                     FilledTonalButton(
@@ -728,14 +915,7 @@ fun NbtAppsSection(
         item {
             ElevatedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Step 2: iDriveDeck Apps", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        TextButton(onClick = { openUrl(IDRVEDECK_RELEASE_URL) }) { Text("v0.7.19") }
-                    }
+                    Text("Step 2: iDriveDeck Apps", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(
                         value = firmwareText,
                         onValueChange = { firmwareText = it },
@@ -798,7 +978,6 @@ fun NbtAppsSection(
                             Text("Backup & Uninstall")
                         }
                     }
-                    TextButton(onClick = { openUrl(IDRVEDECK_REPO_URL) }) { Text("View inotbarnacle/iDriveDeck on GitHub") }
                 }
             }
         }
