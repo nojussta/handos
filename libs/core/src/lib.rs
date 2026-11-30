@@ -6,6 +6,7 @@ pub mod fsw_psw;
 pub mod kwp_ds2;
 pub mod live_data;
 pub mod nbt_apps;
+pub mod nbt_deploy;
 pub mod nbt_evo_aa;
 pub mod nettodat;
 pub mod presets;
@@ -30,6 +31,12 @@ pub use nbt_apps::{
     NbtSshStatus, SshEnablementState, BAVARIAN_SSH_ANDROID_APK_URL, BAVARIAN_SSH_URL,
     DEFAULT_NBT_GATEWAY_IP, ID5_PLUGINS_PATH, ID5_PLUGIN_BACKUPS_PATH, ID5_ROOT_PATH,
     IDRVEDECK_PACKAGES_BASE_URL, IDRVEDECK_RELEASE_URL, IDRVEDECK_REPO_URL,
+};
+pub use nbt_deploy::{
+    deploy_custom_nbt_app_live, deploy_idrive_deck_apps_live, download_idrive_deck_package,
+    extract_zip_to_staging, inspect_head_unit, uninstall_nbt_apps_live, upload_and_verify,
+    HeadUnitInspection, LiveDeployReport, QnxDeployTransport, QnxSshSession,
+    DEFAULT_NBT_EVO_SSH_PASSWORD,
 };
 pub use nbt_evo_aa::{
     install_nbt_evo_android_auto, run_nbt_evo_preflight, scan_nbt_evo_preflight, HeadUnitSshClient,

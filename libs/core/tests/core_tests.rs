@@ -702,3 +702,200 @@ fn nbt_apps_ffi_json_endpoints_work() {
     assert_eq!(list_val["ok"], true);
     assert_eq!(list_val["data"].as_array().unwrap().len(), 2);
 }
+
+struct MockQnxSsh {
+    files: std::collections::HashMap<String, Vec<u8>>,
+    existing_plugins: std::collections::HashSet<String>,
+    commands: Vec<String>,
+    corrupt_readback: bool,
+}
+
+impl MockQnxSsh {
+    fn new() -> Self {
+        Self {
+            files: std::collections::HashMap::new(),
+            existing_plugins: std::collections::HashSet::new(),
+            commands: Vec::new(),
+            corrupt_readback: false,
+        }
+    }
+}
+
+impl handos_core::QnxDeployTransport for MockQnxSsh {
+    fn fingerprint_sha256(&self) -> &str {
+        "SHA256:mockfingerprint1234"
+    }
+
+    fn exec_command(
+        &mut self,
+        command: &str,
+        stdin: Option<&[u8]>,
+    ) -> handos_core::Result<(i32, Vec<u8>, Vec<u8>)> {
+        let normalized = command.replace("'\\''", "'");
+        let command = normalized.as_str();
+        self.commands.push(command.to_string());
+        if command == "uname -a" {
+            return Ok((0, b"QNX hu-jacinto 6.5.0 armle\n".to_vec(), Vec::new()));
+        }
+        if command == "cat /etc/nbt_version.txt" {
+            return Ok((0, b"NBTevo_N18032I\n".to_vec(), Vec::new()));
+        }
+        if command.contains("ls -1") {
+            let out = self
+                .existing_plugins
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Ok((0, out.into_bytes(), Vec::new()));
+        }
+        if command.contains("cat > ") {
+            let path = command
+                .split("cat > '")
+                .nth(1)
+                .and_then(|s| s.split('\'').next())
+                .unwrap_or("");
+            self.files
+                .insert(path.to_string(), stdin.unwrap_or(&[]).to_vec());
+            return Ok((0, Vec::new(), Vec::new()));
+        }
+        if command.contains("cat '") {
+            let path = command
+                .split("cat '")
+                .nth(1)
+                .and_then(|s| s.split('\'').next())
+                .unwrap_or("");
+            let mut data = self.files.get(path).cloned().unwrap_or_default();
+            if self.corrupt_readback && !data.is_empty() {
+                data[0] ^= 0xFF;
+            }
+            return Ok((0, data, Vec::new()));
+        }
+        if command.contains("if [ -d '/var/opt/hmi/data/ID5/Plugins/") {
+            let folder = command
+                .split("/var/opt/hmi/data/ID5/Plugins/")
+                .nth(1)
+                .and_then(|s| s.split('\'').next())
+                .unwrap_or("");
+            if self.existing_plugins.remove(folder) {
+                return Ok((0, b"MOVED\n".to_vec(), Vec::new()));
+            }
+            return Ok((0, Vec::new(), Vec::new()));
+        }
+        Ok((0, Vec::new(), Vec::new()))
+    }
+}
+
+fn create_test_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
+    use std::io::Write;
+    let file = std::fs::File::create(path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, content) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(content).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+#[test]
+fn live_nbt_deploy_custom_app_and_uninstall_work_with_backup_and_sha256() {
+    use handos_core::{
+        deploy_custom_nbt_app_live, deploy_idrive_deck_apps_live, inspect_head_unit,
+        uninstall_nbt_apps_live, upload_and_verify, HeadUnitTarget,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let cache_dir = dir.path().join("cache");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+
+    // Seed cached warmdeck.zip with an ELF binary and config
+    let elf_bytes = b"\x7fELF\x01\x01\x01\x00mock_arm_binary";
+    create_test_zip(
+        &cache_dir.join("warmdeck.zip"),
+        &[
+            ("WarmDeck/warmdeck", elf_bytes),
+            ("WarmDeck/manifest.json", b"{\"name\":\"WarmDeck\"}"),
+        ],
+    );
+
+    let mut ssh = MockQnxSsh::new();
+    ssh.existing_plugins.insert("WarmDeck".to_string());
+    ssh.existing_plugins.insert("MyCustomApp".to_string());
+
+    let inspection = inspect_head_unit(&mut ssh).unwrap();
+    assert!(inspection.split_node_omap);
+    assert_eq!(inspection.firmware.as_deref(), Some("NBTevo_N18032I"));
+
+    // Deploy iDriveDeck WarmDeck
+    let report = deploy_idrive_deck_apps_live(
+        &mut ssh,
+        dir.path(),
+        &cache_dir,
+        "WBA3A5C50DF123456",
+        "169.254.199.99",
+        HeadUnitTarget::NbtEvoFullscreen,
+        Some("NBTevo_N18032I"),
+        &["warmdeck".to_string()],
+        true,
+    )
+    .unwrap();
+    assert_eq!(report.backed_up_plugins, vec!["WarmDeck".to_string()]);
+    assert_eq!(report.uploaded_files.len(), 2);
+    assert!(ssh.commands.iter().any(|c| c.contains("chmod +x")));
+    assert!(std::path::Path::new(&report.session_backup.local_snapshot_path).exists());
+
+    // Deploy user's custom developer app ZIP
+    let custom_zip = dir.path().join("my_custom_app.zip");
+    create_test_zip(
+        &custom_zip,
+        &[
+            ("app_entry.sh", b"#!/bin/sh\necho hello\n"),
+            ("ui.json", b"{\"title\":\"MyApp\"}"),
+        ],
+    );
+    let custom_report = deploy_custom_nbt_app_live(
+        &mut ssh,
+        dir.path(),
+        &cache_dir,
+        "WBA3A5C50DF123456",
+        "169.254.199.99",
+        "MyCustomApp",
+        &custom_zip,
+        Some("NBTevo_N18032I"),
+        true,
+    )
+    .unwrap();
+    assert_eq!(custom_report.operation, "custom_app_install");
+    assert_eq!(custom_report.backed_up_plugins, vec!["MyCustomApp".to_string()]);
+    assert!(custom_report
+        .uploaded_files
+        .contains(&"/var/opt/hmi/data/ID5/Plugins/MyCustomApp/app_entry.sh".to_string()));
+
+    // Uninstall MyCustomApp
+    ssh.existing_plugins.insert("MyCustomApp".to_string());
+    let uninstall_report = uninstall_nbt_apps_live(
+        &mut ssh,
+        dir.path(),
+        "WBA3A5C50DF123456",
+        "169.254.199.99",
+        HeadUnitTarget::NbtEvoFullscreen,
+        Some("NBTevo_N18032I"),
+        &["MyCustomApp".to_string()],
+        true,
+    )
+    .unwrap();
+    assert_eq!(uninstall_report.removed_plugins, vec!["MyCustomApp".to_string()]);
+
+    // SHA-256 readback mismatch must fail
+    ssh.corrupt_readback = true;
+    let err = upload_and_verify(
+        &mut ssh,
+        true,
+        b"payload",
+        "/var/opt/hmi/data/ID5/Plugins/Test/bin",
+        false,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("SHA-256 readback mismatch"));
+}

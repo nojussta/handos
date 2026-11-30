@@ -59,4 +59,44 @@ object HandosBridge {
         splitNodeOmap: Boolean,
         backupDir: String,
     ): String
+    external fun nativeInspectNbtHeadUnit(
+        headUnitIp: String,
+        sshPassword: String,
+        expectedFingerprint: String,
+    ): String
+    external fun nativeDeployIdriveDeckLive(
+        vin: String,
+        headUnitIp: String,
+        sshPassword: String,
+        expectedFingerprint: String,
+        target: String,
+        firmware: String,
+        appIdsCsv: String,
+        splitNodeOmap: Boolean,
+        backupDir: String,
+        cacheDir: String,
+    ): String
+    external fun nativeDeployCustomNbtAppLive(
+        vin: String,
+        headUnitIp: String,
+        sshPassword: String,
+        expectedFingerprint: String,
+        pluginFolder: String,
+        customZipPath: String,
+        firmware: String,
+        splitNodeOmap: Boolean,
+        backupDir: String,
+        stagingDir: String,
+    ): String
+    external fun nativeUninstallNbtAppsLive(
+        vin: String,
+        headUnitIp: String,
+        sshPassword: String,
+        expectedFingerprint: String,
+        target: String,
+        firmware: String,
+        pluginFoldersCsv: String,
+        splitNodeOmap: Boolean,
+        backupDir: String,
+    ): String
 }
