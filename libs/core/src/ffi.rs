@@ -42,7 +42,8 @@ fn connect_transport(endpoint: &str) -> crate::Result<Box<dyn Transport>> {
             let _ = rest;
             return Err(HandosError::Connection {
                 address: endpoint.to_string(),
-                reason: "kdcan-fd:// transport is only supported on Unix/Android targets".to_string(),
+                reason: "kdcan-fd:// transport is only supported on Unix/Android targets"
+                    .to_string(),
             });
         }
     }
@@ -231,7 +232,9 @@ pub fn read_telemetry_json(host: &str, backup_dir: &str) -> String {
 }
 
 pub fn read_ecu_params_json(host: &str, ecu_name: &str, backup_dir: &str) -> String {
-    let res = with_session(host, backup_dir, |session| session.read_ecu_params(ecu_name));
+    let res = with_session(host, backup_dir, |session| {
+        session.read_ecu_params(ecu_name)
+    });
     to_json_response(res)
 }
 
@@ -278,10 +281,7 @@ pub fn discover_mhd_endpoints_json(extra_candidates_csv: &str, timeout_ms: u64) 
         .filter(|s| !s.is_empty())
         .collect();
     let clamped_ms = timeout_ms.clamp(100, 10_000);
-    let found = crate::transport::discover_mhd_endpoints(
-        Duration::from_millis(clamped_ms),
-        &extra,
-    );
+    let found = crate::transport::discover_mhd_endpoints(Duration::from_millis(clamped_ms), &extra);
     to_json_response(Ok(found))
 }
 
@@ -381,6 +381,7 @@ pub fn list_nbt_session_backups_json(vin: &str, backup_dir: &str) -> String {
     to_json_response(crate::nbt_apps::list_nbt_session_backups(backup_dir, vin))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_nbt_app_install_json(
     vin: &str,
     head_unit_ip: &str,
@@ -415,6 +416,7 @@ pub fn prepare_nbt_app_install_json(
     to_json_response(res)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_nbt_app_uninstall_json(
     vin: &str,
     head_unit_ip: &str,
@@ -460,12 +462,14 @@ pub fn inspect_nbt_head_unit_json(
         } else {
             Some(expected_fingerprint.trim())
         };
-        let mut ssh = crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
+        let mut ssh =
+            crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
         crate::nbt_deploy::inspect_head_unit(&mut ssh)
     })();
     to_json_response(res)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn deploy_idrive_deck_live_json(
     vin: &str,
     head_unit_ip: &str,
@@ -494,7 +498,8 @@ pub fn deploy_idrive_deck_live_json(
         Some(expected_fingerprint.trim())
     };
     let res = (|| -> crate::Result<crate::nbt_deploy::LiveDeployReport> {
-        let mut ssh = crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
+        let mut ssh =
+            crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
         crate::nbt_deploy::deploy_idrive_deck_apps_live(
             &mut ssh,
             std::path::Path::new(backup_dir),
@@ -510,6 +515,7 @@ pub fn deploy_idrive_deck_live_json(
     to_json_response(res)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn deploy_custom_nbt_app_live_json(
     vin: &str,
     head_unit_ip: &str,
@@ -533,7 +539,8 @@ pub fn deploy_custom_nbt_app_live_json(
         Some(expected_fingerprint.trim())
     };
     let res = (|| -> crate::Result<crate::nbt_deploy::LiveDeployReport> {
-        let mut ssh = crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
+        let mut ssh =
+            crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
         crate::nbt_deploy::deploy_custom_nbt_app_live(
             &mut ssh,
             std::path::Path::new(backup_dir),
@@ -549,6 +556,7 @@ pub fn deploy_custom_nbt_app_live_json(
     to_json_response(res)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn uninstall_nbt_apps_live_json(
     vin: &str,
     head_unit_ip: &str,
@@ -576,7 +584,8 @@ pub fn uninstall_nbt_apps_live_json(
         Some(expected_fingerprint.trim())
     };
     let res = (|| -> crate::Result<crate::nbt_deploy::LiveDeployReport> {
-        let mut ssh = crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
+        let mut ssh =
+            crate::nbt_deploy::QnxSshSession::connect(head_unit_ip, ssh_password, fp_opt)?;
         crate::nbt_deploy::uninstall_nbt_apps_live(
             &mut ssh,
             std::path::Path::new(backup_dir),

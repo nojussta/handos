@@ -41,7 +41,11 @@ pub struct LiveDeployReport {
 /// Abstract QNX SSH transport for live deployment and deterministic unit testing.
 pub trait QnxDeployTransport {
     fn fingerprint_sha256(&self) -> &str;
-    fn exec_command(&mut self, command: &str, stdin: Option<&[u8]>) -> Result<(i32, Vec<u8>, Vec<u8>)>;
+    fn exec_command(
+        &mut self,
+        command: &str,
+        stdin: Option<&[u8]>,
+    ) -> Result<(i32, Vec<u8>, Vec<u8>)>;
 }
 
 struct SshClientHandler {
@@ -128,39 +132,38 @@ impl QnxSshSession {
             russh::kex::DH_G1_SHA1,
         ]);
 
-        let handle = rt
-            .block_on(async {
-                let mut session = tokio::time::timeout(
-                    Duration::from_secs(8),
-                    client::connect(Arc::new(config), &target_addr, handler),
-                )
+        let handle = rt.block_on(async {
+            let mut session = tokio::time::timeout(
+                Duration::from_secs(8),
+                client::connect(Arc::new(config), &target_addr, handler),
+            )
+            .await
+            .map_err(|_| HandosError::Connection {
+                address: target_addr.clone(),
+                reason: "SSH connection timed out".to_string(),
+            })?
+            .map_err(|e| HandosError::Connection {
+                address: target_addr.clone(),
+                reason: format!("SSH handshake failed: {e}"),
+            })?;
+
+            let authed = session
+                .authenticate_password("root", &pass)
                 .await
-                .map_err(|_| HandosError::Connection {
-                    address: target_addr.clone(),
-                    reason: "SSH connection timed out".to_string(),
-                })?
                 .map_err(|e| HandosError::Connection {
                     address: target_addr.clone(),
-                    reason: format!("SSH handshake failed: {e}"),
+                    reason: format!("SSH password authentication failed: {e}"),
                 })?;
 
-                let authed = session
-                    .authenticate_password("root", &pass)
-                    .await
-                    .map_err(|e| HandosError::Connection {
-                        address: target_addr.clone(),
-                        reason: format!("SSH password authentication failed: {e}"),
-                    })?;
+            if !authed {
+                return Err(HandosError::Connection {
+                    address: target_addr.clone(),
+                    reason: "SSH rejected root credentials".to_string(),
+                });
+            }
 
-                if !authed {
-                    return Err(HandosError::Connection {
-                        address: target_addr.clone(),
-                        reason: "SSH rejected root credentials".to_string(),
-                    });
-                }
-
-                Ok::<_, HandosError>(session)
-            })?;
+            Ok::<_, HandosError>(session)
+        })?;
 
         let fingerprint = observed_fp
             .lock()
@@ -203,10 +206,9 @@ impl QnxDeployTransport for QnxSshSession {
 
             if let Some(data) = stdin_owned {
                 for chunk in data.chunks(32 * 1024) {
-                    channel
-                        .data(chunk)
-                        .await
-                        .map_err(|e| HandosError::Protocol(format!("SSH write stdin failed: {e}")))?;
+                    channel.data(chunk).await.map_err(|e| {
+                        HandosError::Protocol(format!("SSH write stdin failed: {e}"))
+                    })?;
                 }
             }
             channel
@@ -366,17 +368,18 @@ pub fn inspect_head_unit(ssh: &mut dyn QnxDeployTransport) -> Result<HeadUnitIns
     } else {
         "cat /opt/sys/etc/nbt_version.txt"
     };
-    let firmware = ssh
-        .exec_command(fw_cmd, None)
-        .ok()
-        .and_then(|(c, out, _)| {
-            if c == 0 {
-                let s = String::from_utf8_lossy(&out).trim().to_string();
-                if s.is_empty() { None } else { Some(s) }
-            } else {
+    let firmware = ssh.exec_command(fw_cmd, None).ok().and_then(|(c, out, _)| {
+        if c == 0 {
+            let s = String::from_utf8_lossy(&out).trim().to_string();
+            if s.is_empty() {
                 None
+            } else {
+                Some(s)
             }
-        });
+        } else {
+            None
+        }
+    });
 
     let (_, ls_out, _) = run_hmi_cmd(
         ssh,
@@ -467,7 +470,11 @@ pub fn extract_zip_to_staging(zip_path: &Path, staging_dir: &Path) -> Result<Vec
     Ok(extracted)
 }
 
-fn collect_files_recursive(root: &Path, current: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+fn collect_files_recursive(
+    root: &Path,
+    current: &Path,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<()> {
     for entry in fs::read_dir(current)? {
         let entry = entry?;
         let path = entry.path();
@@ -512,6 +519,7 @@ fn backup_remote_plugin_if_present(
 }
 
 /// Deploys selected `iDriveDeck` apps over SSH with mandatory pre-session backup & SHA-256 readback.
+#[allow(clippy::too_many_arguments)]
 pub fn deploy_idrive_deck_apps_live(
     ssh: &mut dyn QnxDeployTransport,
     backup_root: &Path,
@@ -602,6 +610,7 @@ pub fn deploy_idrive_deck_apps_live(
 }
 
 /// Deploys a user-developed custom NBT application `.zip` over SSH with pre-session backup & SHA-256 readback.
+#[allow(clippy::too_many_arguments)]
 pub fn deploy_custom_nbt_app_live(
     ssh: &mut dyn QnxDeployTransport,
     backup_root: &Path,
@@ -699,6 +708,7 @@ pub fn deploy_custom_nbt_app_live(
 }
 
 /// Uninstalls selected plugin folders over SSH by moving them into the timestamped backup directory.
+#[allow(clippy::too_many_arguments)]
 pub fn uninstall_nbt_apps_live(
     ssh: &mut dyn QnxDeployTransport,
     backup_root: &Path,

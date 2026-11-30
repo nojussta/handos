@@ -355,18 +355,14 @@ fn discovers_reachable_mhd_endpoints_in_parallel() {
     drop(dead_listener);
 
     let candidates = vec![dead_addr.clone(), active_addr.clone(), active_addr.clone()];
-    let found = handos_core::discover_mhd_endpoints(
-        std::time::Duration::from_millis(300),
-        &candidates,
-    );
+    let found =
+        handos_core::discover_mhd_endpoints(std::time::Duration::from_millis(300), &candidates);
     assert!(found.contains(&active_addr));
     assert!(!found.contains(&dead_addr));
     assert_eq!(found.iter().filter(|a| *a == &active_addr).count(), 1);
 
-    let json = handos_core::ffi::discover_mhd_endpoints_json(
-        &format!("{dead_addr},{active_addr}"),
-        300,
-    );
+    let json =
+        handos_core::ffi::discover_mhd_endpoints_json(&format!("{dead_addr},{active_addr}"), 300);
     assert!(json.contains("\"ok\":true"));
     assert!(json.contains(&active_addr));
 }
@@ -475,7 +471,9 @@ fn kline_fast_init_and_five_baud_handshake() {
     assert_eq!(decoded_req.target, 0x12);
     assert_eq!(decoded_req.payload, vec![0x81]);
 
-    let resp = KwpPacket::new(0xF4, vec![0xC1, 0xEA, 0x8F]).encode().unwrap();
+    let resp = KwpPacket::new(0xF4, vec![0xC1, 0xEA, 0x8F])
+        .encode()
+        .unwrap();
     let (kb1, kb2) = KlineInit::validate_fast_init_response(&resp).unwrap();
     assert_eq!((kb1, kb2), (0xEA, 0x8F));
     assert_eq!(KlineInit::five_baud_ack_byte(0x8F), 0x70);
@@ -484,8 +482,8 @@ fn kline_fast_init_and_five_baud_handshake() {
 #[test]
 fn blocks_coding_when_engine_running_or_cross_ecu_restore() {
     use handos_core::{
-        DiagnosticFrame, EcuInfo, HandosError, HandosSession, PayloadType, PresetChange,
-        Transport, VehicleInfo,
+        DiagnosticFrame, EcuInfo, HandosError, HandosSession, PayloadType, PresetChange, Transport,
+        VehicleInfo,
     };
     use std::collections::VecDeque;
 
@@ -566,17 +564,27 @@ fn idrive_deck_catalog_and_selection_validation() {
     assert!(catalog.iter().any(|a| a.id == "mhd_suite"));
     assert!(catalog.iter().any(|a| a.id == "bootmod3_suite"));
     assert!(catalog.iter().any(|a| a.id == "mg_flasher"));
-    assert!(catalog.iter().any(|a| a.id == "launchdeck" && a.connector_id == Some(120)));
+    assert!(catalog
+        .iter()
+        .any(|a| a.id == "launchdeck" && a.connector_id == Some(120)));
 
     // Empty selection rejected
     assert!(validate_app_selection(&[]).is_err());
 
     // Multiple tuning suites rejected
-    let multi_tune = vec!["boostdeck".to_string(), "mhd_suite".to_string(), "bootmod3_suite".to_string()];
+    let multi_tune = vec![
+        "boostdeck".to_string(),
+        "mhd_suite".to_string(),
+        "bootmod3_suite".to_string(),
+    ];
     assert!(validate_app_selection(&multi_tune).is_err());
 
     // Valid selection with one tuning suite passes
-    let valid = vec!["boostdeck".to_string(), "shiftdeck".to_string(), "mhd_suite".to_string()];
+    let valid = vec![
+        "boostdeck".to_string(),
+        "shiftdeck".to_string(),
+        "mhd_suite".to_string(),
+    ];
     let selected = validate_app_selection(&valid).unwrap();
     assert_eq!(selected.len(), 3);
 }
@@ -867,7 +875,10 @@ fn live_nbt_deploy_custom_app_and_uninstall_work_with_backup_and_sha256() {
     )
     .unwrap();
     assert_eq!(custom_report.operation, "custom_app_install");
-    assert_eq!(custom_report.backed_up_plugins, vec!["MyCustomApp".to_string()]);
+    assert_eq!(
+        custom_report.backed_up_plugins,
+        vec!["MyCustomApp".to_string()]
+    );
     assert!(custom_report
         .uploaded_files
         .contains(&"/var/opt/hmi/data/ID5/Plugins/MyCustomApp/app_entry.sh".to_string()));
@@ -885,7 +896,10 @@ fn live_nbt_deploy_custom_app_and_uninstall_work_with_backup_and_sha256() {
         true,
     )
     .unwrap();
-    assert_eq!(uninstall_report.removed_plugins, vec!["MyCustomApp".to_string()]);
+    assert_eq!(
+        uninstall_report.removed_plugins,
+        vec!["MyCustomApp".to_string()]
+    );
 
     // SHA-256 readback mismatch must fail
     ssh.corrupt_readback = true;

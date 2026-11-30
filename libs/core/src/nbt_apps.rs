@@ -129,10 +129,15 @@ pub fn check_nbt_ssh_status(address: &str, timeout: Duration) -> NbtSshStatus {
                 .map(|b| b.starts_with("SSH-"))
                 .unwrap_or(false)
             {
-                notes.push("SSH daemon banner verified; ready for compatibility check & install.".to_string());
+                notes.push(
+                    "SSH daemon banner verified; ready for compatibility check & install."
+                        .to_string(),
+                );
                 SshEnablementState::OpenVerified
             } else {
-                notes.push("Port 22 is open; proceed with SSH fingerprint verification.".to_string());
+                notes.push(
+                    "Port 22 is open; proceed with SSH fingerprint verification.".to_string(),
+                );
                 SshEnablementState::OpenUnverified
             };
 
@@ -347,7 +352,10 @@ pub fn validate_app_selection(app_ids: &[String]) -> Result<Vec<IdriveDeckApp>> 
             .find(|item| item.id == *id)
             .cloned()
             .ok_or_else(|| HandosError::Protocol(format!("unknown iDriveDeck app '{id}'")))?;
-        if !selected.iter().any(|existing: &IdriveDeckApp| existing.id == app.id) {
+        if !selected
+            .iter()
+            .any(|existing: &IdriveDeckApp| existing.id == app.id)
+        {
             if app.category == NbtAppCategory::TuningSuite {
                 tuning_count += 1;
             }
@@ -384,7 +392,13 @@ pub struct NbtSessionBackup {
 fn sanitize_segment(input: &str) -> String {
     let cleaned: String = input
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if cleaned.is_empty() {
         "UNKNOWN".to_string()
@@ -394,6 +408,7 @@ fn sanitize_segment(input: &str) -> String {
 }
 
 /// Creates and persists a mandatory pre-session NBT backup record before any NBT action runs.
+#[allow(clippy::too_many_arguments)]
 pub fn create_pre_session_nbt_backup(
     backup_root: impl AsRef<Path>,
     vin: &str,
@@ -469,6 +484,7 @@ pub fn create_pre_session_nbt_backup(
 
 /// Captures a live HU_NBT / HU_NBT2 coding backup when a diagnostic session is active,
 /// and always saves a pre-session NBT snapshot on disk.
+#[allow(clippy::too_many_arguments)]
 pub fn create_pre_session_nbt_backup_with_ecu<T: Transport>(
     session: Option<&mut HandosSession<T>>,
     backup_root: impl AsRef<Path>,
@@ -490,7 +506,9 @@ pub fn create_pre_session_nbt_backup_with_ecu<T: Transport>(
         if let Some(hu) = vehicle
             .ecus
             .iter()
-            .find(|e| e.name.eq_ignore_ascii_case("HU_NBT") || e.name.eq_ignore_ascii_case("HU_NBT2"))
+            .find(|e| {
+                e.name.eq_ignore_ascii_case("HU_NBT") || e.name.eq_ignore_ascii_case("HU_NBT2")
+            })
             .cloned()
         {
             if resolved_fw.is_none() {
@@ -668,6 +686,7 @@ fn build_uninstall_commands(
 
 /// Runs pre-session NBT backup, validates selection, checks SSH status, and prepares
 /// an iDriveDeck install plan (with fail-closed backup guarantee).
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_nbt_app_install(
     backup_root: impl AsRef<Path>,
     vin: &str,
@@ -770,6 +789,7 @@ pub fn prepare_nbt_app_install(
 
 /// Runs pre-session NBT backup, validates selection, checks SSH status, and prepares
 /// an iDriveDeck uninstall plan that preserves other plugins and backs up removed folders.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_nbt_app_uninstall(
     backup_root: impl AsRef<Path>,
     vin: &str,
