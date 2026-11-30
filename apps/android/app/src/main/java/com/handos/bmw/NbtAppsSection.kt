@@ -571,20 +571,13 @@ fun NbtAppsSection(
         item {
             ElevatedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("NBT Session & Mandatory Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        FilledTonalButton(enabled = !busy, onClick = { startPreSessionBackup() }) {
-                            Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Save Backup")
-                        }
-                    }
                     Text(
-                        "A pre-session NBT backup is automatically saved before every session, install, custom app deploy, or uninstall.",
+                        "NBT Session Backup",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "A backup is automatically saved before every session, install, or uninstall.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -595,11 +588,10 @@ fun NbtAppsSection(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Active Session Backup: ${b.sessionId}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                                Text("Remote archive: ${b.remoteBackupDir}", style = MaterialTheme.typography.bodySmall)
-                                Text("Local file: ${b.localSnapshotPath}", style = MaterialTheme.typography.bodySmall)
+                                Text("Active Backup: ${b.sessionId}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                Text("Head unit: ${b.remoteBackupDir}", style = MaterialTheme.typography.bodySmall)
                                 b.ecuBackupPath?.let { ecuPath ->
-                                    Text("HU_NBT Coding Backup: $ecuPath", style = MaterialTheme.typography.bodySmall)
+                                    Text("ECU coding: $ecuPath", style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
@@ -611,7 +603,7 @@ fun NbtAppsSection(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                "Battery voltage ${String.format("%.2f", batteryVoltage)}V is below 12.0V. Connect a charger before writing to the head unit.",
+                                "Battery voltage ${String.format("%.2f", batteryVoltage)}V is below 12.0V. Connect a charger before continuing.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.padding(12.dp),
@@ -621,9 +613,19 @@ fun NbtAppsSection(
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Checkbox(checked = parkedSafetyConfirmed, onCheckedChange = { parkedSafetyConfirmed = it })
                         Text(
-                            "Car is parked, iDrive is awake, and wired ENET is connected (required before install/uninstall).",
+                            "Car is parked, iDrive is awake, and wired ENET is connected",
                             style = MaterialTheme.typography.bodySmall,
                         )
+                    }
+                    FilledTonalButton(
+                        enabled = !busy,
+                        onClick = { startPreSessionBackup() },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Save Backup Now", maxLines = 1)
                     }
                 }
             }
@@ -632,9 +634,9 @@ fun NbtAppsSection(
         item {
             ElevatedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Step 1: SSH Enablement (Offline Vendored Bavarian APK)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Step 1: SSH Enablement", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Bundled inside Handos (SHA-256 verified) so it continues working even if ssh.bavarian-aa.uk goes offline.",
+                        "Enable temporary SSH on the head unit over wired ENET before installing apps.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -648,7 +650,7 @@ fun NbtAppsSection(
                     OutlinedTextField(
                         value = sshPassword,
                         onValueChange = { sshPassword = it },
-                        label = { Text("SSH Password (blank = NBT Evo default)") },
+                        label = { Text("SSH Password (optional)") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -658,27 +660,29 @@ fun NbtAppsSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Split-node NBT Evo (hu-jacinto -> hu-omap)", style = MaterialTheme.typography.bodySmall)
+                        Text("Split-node NBT Evo", style = MaterialTheme.typography.bodySmall)
                         Switch(checked = splitNodeOmap, onCheckedChange = { splitNodeOmap = it })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             enabled = !busy,
                             onClick = { launchOrInstallBundledBavarianSsh() },
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Launch / Install SSH")
+                            Text("Enable SSH", maxLines = 1)
                         }
                         FilledTonalButton(
                             enabled = !busy,
                             onClick = { checkSsh() },
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Verify Port 22")
+                            Text("Verify SSH", maxLines = 1)
                         }
                     }
                     FilledTonalButton(
@@ -729,13 +733,13 @@ fun NbtAppsSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Step 2: iDriveDeck Installer", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Step 2: iDriveDeck Apps", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         TextButton(onClick = { openUrl(IDRVEDECK_RELEASE_URL) }) { Text("v0.7.19") }
                     }
                     OutlinedTextField(
                         value = firmwareText,
                         onValueChange = { firmwareText = it },
-                        label = { Text("Head Unit Firmware (e.g. NBTevo_N18032I)") },
+                        label = { Text("Head Unit Firmware") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -756,7 +760,7 @@ fun NbtAppsSection(
                             FilterChip(selected = resolution == res, onClick = { resolution = res }, label = { Text(res) })
                         }
                     }
-                    Text("Tuning Suite (Choose at most one)", style = MaterialTheme.typography.labelLarge)
+                    Text("Tuning Suite", style = MaterialTheme.typography.labelLarge)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val suites = listOf("" to "None") + catalog.filter { it.category == "tuning_suite" }.map { it.id to it.name }
                         items(suites) { (id, label) ->
@@ -802,16 +806,16 @@ fun NbtAppsSection(
         item {
             ElevatedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Step 3: Custom / Developer App Install", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Step 3: Custom App Install", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Package your own QNX/ID5 plugin as a .zip and deploy it directly to /var/opt/hmi/data/ID5/Plugins/<Folder> with automatic backup and SHA-256 readback verification.",
+                        "Install your own custom plugin from a .zip archive with automatic backup.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedTextField(
                         value = customPluginFolder,
                         onValueChange = { customPluginFolder = it },
-                        label = { Text("Plugin Folder Name (e.g. MyCustomApp)") },
+                        label = { Text("Plugin Folder Name") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
