@@ -227,6 +227,7 @@ fun HandosApp(
     var statusText by remember { mutableStateOf("Scanning for MHD WiFi and K+DCAN USB adapters...") }
     var busy by remember { mutableStateOf(false) }
     var demoMode by remember { mutableStateOf(false) }
+    var demoChassis by remember { mutableStateOf("F30") }
     var scannedVehicle by remember { mutableStateOf<VehicleUi?>(null) }
     var showAllVehicles by remember { mutableStateOf(false) }
     var expertMode by remember { mutableStateOf(false) }
@@ -391,33 +392,86 @@ fun HandosApp(
         }
     }
 
-    fun startDemoSimulation() {
+    fun startDemoSimulation(chassisCode: String = demoChassis) {
         demoMode = true
-        val demoVehicle = VehicleUi(
-            vin = "WBA3B1C50DF123456",
-            chassis = "F30 (3-Series) [DEMO]",
-            platformFamily = "Fxx",
-            batteryVoltage = 12.74,
-            ecus = setOf("FEM_BODY", "KOMBI", "HU_NBT"),
-        )
+        demoChassis = chassisCode
+        val demoVehicle = when (chassisCode) {
+            "E46" -> VehicleUi(
+                vin = "WBAAV53411JU12345",
+                chassis = "E46 (3-Series) [DEMO]",
+                platformFamily = "E46",
+                batteryVoltage = 12.48,
+                ecus = setOf("LSZ", "GM5", "MS43"),
+            )
+            "E87" -> VehicleUi(
+                vin = "WBAUF51000P123456",
+                chassis = "E87 (1-Series) [DEMO]",
+                platformFamily = "E8x/E9x",
+                batteryVoltage = 12.62,
+                ecus = setOf("FRM", "CAS", "KOMBI", "IHKA"),
+            )
+            "E90" -> VehicleUi(
+                vin = "WBAVA91070VA12345",
+                chassis = "E90 (3-Series) [DEMO]",
+                platformFamily = "E8x/E9x",
+                batteryVoltage = 12.66,
+                ecus = setOf("FRM", "CAS", "KOMBI", "NFRM"),
+            )
+            else -> VehicleUi(
+                vin = "WBA3B1C50DF123456",
+                chassis = "F30 (3-Series) [DEMO]",
+                platformFamily = "Fxx",
+                batteryVoltage = 12.74,
+                ecus = setOf("FEM_BODY", "KOMBI", "HU_NBT"),
+            )
+        }
         scannedVehicle = demoVehicle
-        enabledPresetIds = setOf("fxx_digital_speedo", "fxx_nbt_evo_carplay_fullscreen")
+        enabledPresetIds = when (chassisCode) {
+            "E46" -> setOf("e46_comfort_windows")
+            "E87", "E90" -> setOf("e8x_e9x_digital_speedo")
+            else -> setOf("fxx_digital_speedo", "fxx_nbt_evo_carplay_fullscreen")
+        }
+        val primaryEcu = demoVehicle.ecus.first()
+        val secondaryEcu = demoVehicle.ecus.drop(1).firstOrNull() ?: primaryEcu
         backups = listOf(
-            BackupUi("FEM_BODY", "20261124_180000", "$backupDir/${demoVehicle.vin}/FEM_BODY_demo.trc"),
-            BackupUi("KOMBI", "20261124_180000", "$backupDir/${demoVehicle.vin}/KOMBI_demo.trc"),
+            BackupUi(primaryEcu, "20261124_180000", "$backupDir/${demoVehicle.vin}/${primaryEcu}_demo.trc"),
+            BackupUi(secondaryEcu, "20261124_180000", "$backupDir/${demoVehicle.vin}/${secondaryEcu}_demo.trc"),
         )
-        expertParams = listOf(
-            ExpertParamUi("FEM_BODY", "TCM_MSA_MEMORY", "nicht_aktiv"),
-            ExpertParamUi("FEM_BODY", "TCM_MSA_DEFAULT_OFF", "nicht_aktiv"),
-            ExpertParamUi("FEM_BODY", "ASP_BEIKLAPPEN_BEI_KOMFORTSCHLIESSEN", "nicht_aktiv"),
-            ExpertParamUi("KOMBI", "BC_DIGITAL_V", "aktiv"),
-            ExpertParamUi("HU_NBT", "CARPLAY_FULLSCREEN", "aktiv"),
-            ExpertParamUi("HU_NBT", "CARLIFE", "nicht_aktiv"),
-        )
-        dtcs = listOf(
-            DtcUi("FEM_BODY", "8040B9", "Terminal 30B deactivation: startability limit reached", active = false),
-            DtcUi("HU_NBT", "30FF", "Boost pressure below target (underboost)", active = false),
-        )
+        expertParams = when (chassisCode) {
+            "E46" -> listOf(
+                ExpertParamUi("LSZ", "SIDEMARKER_US", "nicht_aktiv"),
+                ExpertParamUi("LSZ", "WARNBLINKER", "einfachimpuls"),
+                ExpertParamUi("GM5", "KOMFORTOEFFNUNG_FB", "aktiv"),
+            )
+            "E87", "E90" -> listOf(
+                ExpertParamUi("FRM", "SIDEMARKER_US_MIT_FRA_V", "nicht_aktiv"),
+                ExpertParamUi("FRM", "DOPPELBLINKIMPULS_WARNBLK", "nicht_aktiv"),
+                ExpertParamUi("IHKA", "MSA_MEMORY", "nicht_aktiv"),
+                ExpertParamUi("KOMBI", "BC_DIGITAL_V", "aktiv"),
+            )
+            else -> listOf(
+                ExpertParamUi("FEM_BODY", "TCM_MSA_MEMORY", "nicht_aktiv"),
+                ExpertParamUi("FEM_BODY", "TCM_MSA_DEFAULT_OFF", "nicht_aktiv"),
+                ExpertParamUi("FEM_BODY", "ASP_BEIKLAPPEN_BEI_KOMFORTSCHLIESSEN", "nicht_aktiv"),
+                ExpertParamUi("KOMBI", "BC_DIGITAL_V", "aktiv"),
+                ExpertParamUi("HU_NBT", "CARPLAY_FULLSCREEN", "aktiv"),
+                ExpertParamUi("HU_NBT", "CARLIFE", "nicht_aktiv"),
+            )
+        }
+        dtcs = when (chassisCode) {
+            "E46" -> listOf(
+                DtcUi("MS43", "00E3", "Fuel trim bank 1 permissible range exceeded", active = false),
+                DtcUi("LSZ", "0018", "Thermal oil level sensor signal implausible", active = false),
+            )
+            "E87", "E90" -> listOf(
+                DtcUi("FRM", "9CBC", "Short-circuit fault front lighting circuit", active = false),
+                DtcUi("CAS", "A0B4", "Engine start starter operation fault", active = false),
+            )
+            else -> listOf(
+                DtcUi("FEM_BODY", "8040B9", "Terminal 30B deactivation: startability limit reached", active = false),
+                DtcUi("HU_NBT", "30FF", "Boost pressure below target (underboost)", active = false),
+            )
+        }
         statusText = "Demo simulation active: ${demoVehicle.chassis} (${demoVehicle.vin})."
     }
 
@@ -768,9 +822,9 @@ fun HandosApp(
                             Text("Demo Simulation", fontWeight = FontWeight.SemiBold)
                             Text(
                                 if (demoMode) {
-                                    "Simulated F30 vehicle active without a physical adapter."
+                                    "Simulated $demoChassis vehicle active without a physical adapter."
                                 } else {
-                                    "Enable a simulated F30 vehicle for offline testing."
+                                    "Enable a simulated vehicle for offline testing."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -782,6 +836,18 @@ fun HandosApp(
                                 if (enabled) startDemoSimulation() else stopDemoSimulation()
                             },
                         )
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("F30", "E90", "E87", "E46")) { chassisOption ->
+                            FilterChip(
+                                selected = demoChassis == chassisOption,
+                                onClick = {
+                                    demoChassis = chassisOption
+                                    if (demoMode) startDemoSimulation(chassisOption)
+                                },
+                                label = { Text(chassisOption) },
+                            )
+                        }
                     }
                     HorizontalDivider()
                     Text("Safety Protections", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
@@ -1187,7 +1253,7 @@ fun HandosApp(
                                         ) {
                                             Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                                             Spacer(Modifier.width(8.dp))
-                                            Text("Run Demo Simulation (F30)")
+                                            Text("Run Demo Simulation ($demoChassis)")
                                         }
                                     }
                                 }
@@ -1825,6 +1891,7 @@ fun HandosApp(
                         activeHost = if (demoMode) "" else host,
                         batteryVoltage = scannedVehicle?.batteryVoltage,
                         backupDir = backupDir,
+                        demoMode = demoMode,
                         onStatusMessage = { msg -> statusText = msg },
                     )
                 }
