@@ -1,7 +1,7 @@
 use crate::error::{HandosError, Result};
 use crate::nbt_apps::{
     create_pre_session_nbt_backup, validate_app_selection, HeadUnitTarget, NbtSessionBackup,
-    ID5_PLUGINS_PATH, IDRVEDECK_PACKAGES_BASE_URL,
+    ID5_PLUGINS_PATH, ID5_ROOT_PATH, IDRVEDECK_PACKAGES_BASE_URL,
 };
 use crate::nbt_evo_aa::{HeadUnitSshClient, DEFAULT_NBT_EVO_HOST};
 use async_trait::async_trait;
@@ -61,12 +61,8 @@ impl client::Handler for SshClientHandler {
         &mut self,
         server_public_key: &russh_keys::key::PublicKey,
     ) -> std::result::Result<bool, Self::Error> {
+        let key_bytes = russh_keys::PublicKeyBase64::public_key_bytes(server_public_key);
         let mut hasher = Sha256::new();
-        let mut key_bytes = Vec::new();
-        let _ = russh_keys::PublicKeyBase64::public_key_bytes(server_public_key);
-        key_bytes.extend_from_slice(
-            russh_keys::PublicKeyBase64::public_key_base64(server_public_key).as_bytes(),
-        );
         hasher.update(&key_bytes);
         let fp = format!("SHA256:{:x}", hasher.finalize());
 
@@ -298,6 +294,68 @@ fn is_executable_payload(path: &str, bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x7fELF") || path.ends_with(".sh")
 }
 
+fn validate_plugin_folder_name(folder: &str) -> Result<String> {
+    let trimmed = folder.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(HandosError::Protocol(format!(
+            "unsafe or invalid plugin folder name '{folder}'"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_id5_remote_path(remote_path: &str) -> Result<()> {
+    let prefix = format!("{ID5_ROOT_PATH}/");
+    if !remote_path.starts_with(&prefix)
+        || remote_path.split('/').any(|seg| seg == "..")
+        || remote_path.contains('\0')
+    {
+        return Err(HandosError::Protocol(format!(
+            "refusing remote write outside {ID5_ROOT_PATH}: '{remote_path}'"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks `df -kP /var/opt/hmi/data/ID5` and aborts if available space is below `required_bytes`.
+pub fn check_remote_storage_headroom(
+    ssh: &mut dyn QnxDeployTransport,
+    split_node_omap: bool,
+    payload_bytes: u64,
+) -> Result<()> {
+    let cmd = format!("LC_ALL=C df -kP {}", shell_quote(ID5_ROOT_PATH));
+    let (code, stdout, _) = run_hmi_cmd(ssh, split_node_omap, &cmd, None)?;
+    if code != 0 {
+        // If `df` is unavailable on a minimal QNX shell, do not falsely block,
+        // but if it returns valid POSIX output, enforce strict headroom.
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&stdout);
+    let Some(data_line) = text.lines().nth(1) else {
+        return Ok(());
+    };
+    let cols: Vec<&str> = data_line.split_whitespace().collect();
+    if cols.len() < 4 {
+        return Ok(());
+    }
+    let Ok(avail_kib) = cols[3].parse::<u64>() else {
+        return Ok(());
+    };
+    let required_kib = (payload_bytes.saturating_mul(2) / 1024).saturating_add(10 * 1024);
+    if avail_kib < required_kib {
+        return Err(HandosError::Protocol(format!(
+            "insufficient head-unit storage under {ID5_ROOT_PATH}: {avail_kib} KiB free, need at least {required_kib} KiB"
+        )));
+    }
+    Ok(())
+}
+
 /// Uploads `bytes` to `remote_path`, verifies readback SHA-256, and marks ELF/scripts executable.
 pub fn upload_and_verify(
     ssh: &mut dyn QnxDeployTransport,
@@ -306,6 +364,7 @@ pub fn upload_and_verify(
     remote_path: &str,
     force_executable: bool,
 ) -> Result<()> {
+    validate_id5_remote_path(remote_path)?;
     let parent = Path::new(remote_path)
         .parent()
         .and_then(|p| p.to_str())
@@ -498,8 +557,9 @@ fn backup_remote_plugin_if_present(
     plugin_folder: &str,
     remote_backup_dir: &str,
 ) -> Result<bool> {
-    let src = format!("{ID5_PLUGINS_PATH}/{plugin_folder}");
-    let dst = format!("{remote_backup_dir}/{plugin_folder}");
+    let clean_folder = validate_plugin_folder_name(plugin_folder)?;
+    let src = format!("{ID5_PLUGINS_PATH}/{clean_folder}");
+    let dst = format!("{remote_backup_dir}/{clean_folder}");
     let cmd = format!(
         "if [ -d {} ]; then mkdir -p {} && mv {} {} && echo MOVED; fi",
         shell_quote(&src),
@@ -511,11 +571,88 @@ fn backup_remote_plugin_if_present(
     if code != 0 {
         return Err(HandosError::Backup(format!(
             "failed to back up remote plugin '{}': {}",
-            plugin_folder,
+            clean_folder,
             String::from_utf8_lossy(&stderr).trim()
         )));
     }
     Ok(String::from_utf8_lossy(&stdout).contains("MOVED"))
+}
+
+fn rollback_remote_plugin(
+    ssh: &mut dyn QnxDeployTransport,
+    split_node_omap: bool,
+    plugin_folder: &str,
+    remote_backup_dir: &str,
+) {
+    let dst = format!("{ID5_PLUGINS_PATH}/{plugin_folder}");
+    let src = format!("{remote_backup_dir}/{plugin_folder}");
+    let cmd = format!(
+        "if [ -d {} ] && [ ! -d {} ]; then mv {} {}; fi",
+        shell_quote(&src),
+        shell_quote(&dst),
+        shell_quote(&src),
+        shell_quote(&dst)
+    );
+    let _ = run_hmi_cmd(ssh, split_node_omap, &cmd, None);
+}
+
+/// Uploads and SHA-256-verifies all plugin files into `/var/opt/hmi/data/ID5/PluginStaging/<session_id>/<folder>`,
+/// then atomically backs up any previous version and moves the verified folder into `Plugins/`.
+fn stage_and_activate_plugin(
+    ssh: &mut dyn QnxDeployTransport,
+    split_node_omap: bool,
+    session_id: &str,
+    plugin_folder: &str,
+    remote_backup_dir: &str,
+    files: &[(String, PathBuf)],
+) -> Result<(bool, Vec<String>)> {
+    let clean_folder = validate_plugin_folder_name(plugin_folder)?;
+    let total_bytes: u64 = files
+        .iter()
+        .filter_map(|(_, p)| fs::metadata(p).ok().map(|m| m.len()))
+        .sum();
+    check_remote_storage_headroom(ssh, split_node_omap, total_bytes)?;
+
+    let staging_root = format!("{ID5_ROOT_PATH}/PluginStaging/{session_id}/{clean_folder}");
+    let final_root = format!("{ID5_PLUGINS_PATH}/{clean_folder}");
+
+    let mut final_paths = Vec::with_capacity(files.len());
+    for (rel, local_file) in files {
+        let staged_path = format!("{staging_root}/{rel}");
+        let bytes = fs::read(local_file)?;
+        upload_and_verify(ssh, split_node_omap, &bytes, &staged_path, false)?;
+        final_paths.push(format!("{final_root}/{rel}"));
+    }
+
+    // All files uploaded and SHA-256 verified in staging. Now swap atomically.
+    let had_previous =
+        backup_remote_plugin_if_present(ssh, split_node_omap, &clean_folder, remote_backup_dir)?;
+
+    let activate_cmd = format!(
+        "mkdir -p {} && mv {} {}",
+        shell_quote(ID5_PLUGINS_PATH),
+        shell_quote(&staging_root),
+        shell_quote(&final_root)
+    );
+    let (code, _, stderr) = run_hmi_cmd(ssh, split_node_omap, &activate_cmd, None)?;
+    if code != 0 {
+        if had_previous {
+            rollback_remote_plugin(ssh, split_node_omap, &clean_folder, remote_backup_dir);
+        }
+        return Err(HandosError::Protocol(format!(
+            "failed to activate staged plugin '{}': {}",
+            clean_folder,
+            String::from_utf8_lossy(&stderr).trim()
+        )));
+    }
+
+    let cleanup_cmd = format!(
+        "rm -rf {}",
+        shell_quote(&format!("{ID5_ROOT_PATH}/PluginStaging/{session_id}"))
+    );
+    let _ = run_hmi_cmd(ssh, split_node_omap, &cleanup_cmd, None);
+
+    Ok((had_previous, final_paths))
 }
 
 /// Deploys selected `iDriveDeck` apps over SSH with mandatory pre-session backup & SHA-256 readback.
@@ -558,16 +695,6 @@ pub fn deploy_idrive_deck_apps_live(
         }
         extract_zip_to_staging(&zip_path, &stage_dir)?;
 
-        // Back up existing remote plugin folder before replacing.
-        if backup_remote_plugin_if_present(
-            ssh,
-            split_node_omap,
-            &app.plugin_folder,
-            &session_backup.remote_plugin_backup_dir,
-        )? {
-            backed_up_plugins.push(app.plugin_folder.clone());
-        }
-
         // Locate the plugin folder inside extracted staging (either <stage>/<PluginFolder> or <stage> root).
         let candidate = stage_dir.join(&app.plugin_folder);
         let upload_root = if candidate.is_dir() {
@@ -585,12 +712,18 @@ pub fn deploy_idrive_deck_apps_live(
             )));
         }
 
-        for (rel, local_file) in files {
-            let remote_path = format!("{ID5_PLUGINS_PATH}/{}/{}", app.plugin_folder, rel);
-            let bytes = fs::read(&local_file)?;
-            upload_and_verify(ssh, split_node_omap, &bytes, &remote_path, false)?;
-            uploaded_files.push(remote_path);
+        let (had_prev, activated_paths) = stage_and_activate_plugin(
+            ssh,
+            split_node_omap,
+            &session_backup.session_id,
+            &app.plugin_folder,
+            &session_backup.remote_plugin_backup_dir,
+            &files,
+        )?;
+        if had_prev {
+            backed_up_plugins.push(app.plugin_folder.clone());
         }
+        uploaded_files.extend(activated_paths);
     }
 
     Ok(LiveDeployReport {
@@ -622,16 +755,7 @@ pub fn deploy_custom_nbt_app_live(
     firmware: Option<&str>,
     split_node_omap: bool,
 ) -> Result<LiveDeployReport> {
-    let clean_folder = plugin_folder.trim();
-    if clean_folder.is_empty()
-        || !clean_folder
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return Err(HandosError::Protocol(
-            "custom plugin folder name must be non-empty alphanumeric, '_', or '-'".to_string(),
-        ));
-    }
+    let clean_folder = validate_plugin_folder_name(plugin_folder)?;
     if !custom_zip_path.exists() {
         return Err(HandosError::Protocol(format!(
             "custom app archive '{}' does not exist",
@@ -658,7 +782,7 @@ pub fn deploy_custom_nbt_app_live(
     }
     extract_zip_to_staging(custom_zip_path, &stage_dir)?;
 
-    let candidate = stage_dir.join(clean_folder);
+    let candidate = stage_dir.join(&clean_folder);
     let upload_root = if candidate.is_dir() {
         candidate
     } else {
@@ -673,22 +797,17 @@ pub fn deploy_custom_nbt_app_live(
         ));
     }
 
-    let mut backed_up_plugins = Vec::new();
-    if backup_remote_plugin_if_present(
+    let (had_prev, uploaded_files) = stage_and_activate_plugin(
         ssh,
         split_node_omap,
-        clean_folder,
+        &session_backup.session_id,
+        &clean_folder,
         &session_backup.remote_plugin_backup_dir,
-    )? {
-        backed_up_plugins.push(clean_folder.to_string());
-    }
-
-    let mut uploaded_files = Vec::new();
-    for (rel, local_file) in files {
-        let remote_path = format!("{ID5_PLUGINS_PATH}/{clean_folder}/{rel}");
-        let bytes = fs::read(&local_file)?;
-        upload_and_verify(ssh, split_node_omap, &bytes, &remote_path, false)?;
-        uploaded_files.push(remote_path);
+        &files,
+    )?;
+    let mut backed_up_plugins = Vec::new();
+    if had_prev {
+        backed_up_plugins.push(clean_folder.clone());
     }
 
     Ok(LiveDeployReport {

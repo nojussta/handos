@@ -1795,6 +1795,7 @@ fun HandosApp(
                     NbtAppsSection(
                         activeVin = scannedVehicle?.vin ?: "WBA00000000000000",
                         activeHost = if (demoMode) "" else host,
+                        batteryVoltage = scannedVehicle?.batteryVoltage,
                         backupDir = backupDir,
                         onStatusMessage = { msg -> statusText = msg },
                     )

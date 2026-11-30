@@ -912,4 +912,23 @@ fn live_nbt_deploy_custom_app_and_uninstall_work_with_backup_and_sha256() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("SHA-256 readback mismatch"));
+
+    // Path outside /var/opt/hmi/data/ID5/ or with '..' must be rejected
+    let path_err =
+        upload_and_verify(&mut ssh, true, b"x", "/opt/hmi/ID5/lib/evil.so", false).unwrap_err();
+    assert!(path_err
+        .to_string()
+        .contains("refusing remote write outside"));
+
+    let trav_err = upload_and_verify(
+        &mut ssh,
+        true,
+        b"x",
+        "/var/opt/hmi/data/ID5/Plugins/../../etc/passwd",
+        false,
+    )
+    .unwrap_err();
+    assert!(trav_err
+        .to_string()
+        .contains("refusing remote write outside"));
 }

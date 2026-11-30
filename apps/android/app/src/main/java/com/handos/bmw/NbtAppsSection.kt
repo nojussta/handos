@@ -95,6 +95,7 @@ private fun defaultIdriveDeckCatalog(): List<IdriveDeckAppUi> = listOf(
 fun NbtAppsSection(
     activeVin: String,
     activeHost: String,
+    batteryVoltage: Double?,
     backupDir: String,
     onStatusMessage: (String) -> Unit,
 ) {
@@ -120,6 +121,9 @@ fun NbtAppsSection(
     var customPluginFolder by remember { mutableStateOf("MyCustomApp") }
     var customZipLocalPath by remember { mutableStateOf<String?>(null) }
     var customZipDisplayName by remember { mutableStateOf<String?>(null) }
+    var parkedSafetyConfirmed by remember { mutableStateOf(false) }
+
+    val lowVoltageBlocked = batteryVoltage != null && batteryVoltage < 12.0
 
     val nbtCacheDir = remember { File(context.filesDir, "nbt_packages").apply { mkdirs() }.absolutePath }
     val customStagingDir = remember { File(context.filesDir, "nbt_custom_staging").apply { mkdirs() }.absolutePath }
@@ -457,6 +461,14 @@ fun NbtAppsSection(
     }
 
     fun runIdriveDeckLive(install: Boolean) {
+        if (lowVoltageBlocked) {
+            onStatusMessage("Blocked: battery voltage (${String.format("%.2f", batteryVoltage)}V) is below 12.0V safe threshold.")
+            return
+        }
+        if (!parkedSafetyConfirmed) {
+            onStatusMessage("Confirm the parked & ENET safety check before modifying head-unit plugins.")
+            return
+        }
         val combined = buildList {
             addAll(selectedAppIds)
             if (selectedTuningSuite.isNotBlank()) add(selectedTuningSuite)
@@ -509,6 +521,14 @@ fun NbtAppsSection(
     }
 
     fun deployCustomAppLive() {
+        if (lowVoltageBlocked) {
+            onStatusMessage("Blocked: battery voltage (${String.format("%.2f", batteryVoltage)}V) is below 12.0V safe threshold.")
+            return
+        }
+        if (!parkedSafetyConfirmed) {
+            onStatusMessage("Confirm the parked & ENET safety check before modifying head-unit plugins.")
+            return
+        }
         val zipPath = customZipLocalPath
         if (zipPath.isNullOrBlank()) {
             onStatusMessage("Choose a custom app .zip bundle first.")
@@ -583,6 +603,27 @@ fun NbtAppsSection(
                                 }
                             }
                         }
+                    }
+                    if (lowVoltageBlocked) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                "Battery voltage ${String.format("%.2f", batteryVoltage)}V is below 12.0V. Connect a charger before writing to the head unit.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Checkbox(checked = parkedSafetyConfirmed, onCheckedChange = { parkedSafetyConfirmed = it })
+                        Text(
+                            "Car is parked, iDrive is awake, and wired ENET is connected (required before install/uninstall).",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }
