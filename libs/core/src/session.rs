@@ -242,8 +242,44 @@ impl<T: Transport> HandosSession<T> {
         Ok(info)
     }
 
-    /// Reads the ECU identification / firmware string (e.g. `NBTevo_Y21432J`) via `SID 0x1A 0x80`.
+    /// Reads the ECU identification / firmware string.
+    /// Uses UDS `0x22` DIDs in `LiveEnet` mode and KWP `0x1A 0x80` otherwise.
     pub fn read_ecu_firmware(&mut self, ecu: &EcuInfo) -> Result<String> {
+        if self.mode == TransportMode::LiveEnet {
+            for (did_hi, did_lo) in [(0xF1, 0x97), (0xF1, 0x01), (0xF1, 0x8A)] {
+                let req = DiagnosticFrame::diagnostic(
+                    ecu.address,
+                    vec![sid::READ_TELEMETRY, did_hi, did_lo],
+                );
+                if let Ok(resp) = self.transport.exchange(&req) {
+                    if let Ok(payload) = resp.check_positive(&ecu.name, sid::READ_TELEMETRY) {
+                        let raw = if payload.len() > 2
+                            && payload[0] == did_hi
+                            && payload[1] == did_lo
+                        {
+                            &payload[2..]
+                        } else {
+                            payload
+                        };
+                        if did_hi == 0xF1 && did_lo == 0x01 {
+                            return Ok(format_svk_summary(raw));
+                        }
+                        let text = String::from_utf8_lossy(raw)
+                            .trim_matches(|c: char| c.is_control() || c == '\0')
+                            .trim()
+                            .to_string();
+                        if !text.is_empty() {
+                            return Ok(text);
+                        }
+                    }
+                }
+            }
+            return Err(HandosError::Protocol(format!(
+                "no UDS identification DID responded on {}",
+                ecu.name
+            )));
+        }
+
         let req = DiagnosticFrame::diagnostic(ecu.address, vec![sid::READ_ECU_ID, 0x80]);
         let resp = self.transport.exchange(&req)?;
         let payload = resp.check_positive(&ecu.name, sid::READ_ECU_ID)?;
@@ -255,6 +291,30 @@ impl<T: Transport> HandosSession<T> {
 
     /// Reads the current `FSW_PSW.TRC` coding data from a specific ECU.
     pub fn read_ecu_coding(&mut self, ecu: &EcuInfo) -> Result<FswPswFile> {
+        if self.mode == TransportMode::LiveEnet {
+            let svk_info = match self.transport.exchange(&DiagnosticFrame::diagnostic(
+                ecu.address,
+                vec![sid::READ_TELEMETRY, 0xF1, 0x01],
+            )) {
+                Ok(resp) => match resp.check_positive(&ecu.name, sid::READ_TELEMETRY) {
+                    Ok(p) => {
+                        let raw = if p.len() > 2 && p[0] == 0xF1 && p[1] == 0x01 {
+                            &p[2..]
+                        } else {
+                            p
+                        };
+                        format_svk_summary(raw)
+                    }
+                    Err(e) => format!("SVK error: {e}"),
+                },
+                Err(e) => format!("SVK tx error: {e}"),
+            };
+            return Err(HandosError::Protocol(format!(
+                "F-series UDS FDL coding is read-only/disabled for {} until verified CAFD schemas are loaded ({svk_info})",
+                ecu.name
+            )));
+        }
+
         let req = DiagnosticFrame::diagnostic(ecu.address, vec![sid::READ_CODING_DATA, 0x01]);
         let resp = self.transport.exchange(&req)?;
         let payload = resp.check_positive(&ecu.name, sid::READ_CODING_DATA)?;
@@ -787,6 +847,12 @@ impl<T: Transport> HandosSession<T> {
     }
 
     fn write_ecu_coding(&mut self, ecu: &EcuInfo, data: &FswPswFile) -> Result<()> {
+        if self.mode == TransportMode::LiveEnet {
+            return Err(HandosError::Protocol(format!(
+                "refusing unverified UDS coding write to {} in LiveEnet mode",
+                ecu.name
+            )));
+        }
         let mut payload = vec![sid::WRITE_CODING_DATA, 0x01];
         if self.mode != TransportMode::Simulator {
             if let (Some(schema), Some(cached_image)) = (
@@ -813,4 +879,28 @@ impl<T: Transport> HandosSession<T> {
         let _ = resp.check_positive(&ecu.name, sid::WRITE_CODING_DATA)?;
         Ok(())
     }
+}
+
+/// Formats BMW UDS `0x22 0xF1 0x01` (SVK) bytes into readable CAFD/SGBM IDs when present,
+/// falling back to a truncated hex dump for diagnostics.
+fn format_svk_summary(raw: &[u8]) -> String {
+    if raw.is_empty() {
+        return "empty SVK".to_string();
+    }
+    let mut cafds = Vec::new();
+    // BMW SVK entries are 8 bytes: [process_class, id(4), major, minor, patch]. Process class 0x05 = CAFD.
+    for w in raw.windows(8) {
+        if w[0] == 0x05 {
+            let id = u32::from_be_bytes([w[1], w[2], w[3], w[4]]);
+            if id != 0 && id != 0xFFFF_FFFF {
+                cafds.push(format!("CAFD_{id:08X}_{:03}_{:03}_{:03}", w[5], w[6], w[7]));
+            }
+        }
+    }
+    cafds.dedup();
+    if !cafds.is_empty() {
+        return cafds.join(", ");
+    }
+    let preview = &raw[..raw.len().min(32)];
+    format!("SVK {}B: {}", raw.len(), crate::protocol::hex_dump(preview))
 }

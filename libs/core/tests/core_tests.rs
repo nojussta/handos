@@ -1248,3 +1248,48 @@ fn live_enet_reads_uds_dtcs_and_rejects_simulator_only_features() {
     assert!(dtcs[0].active);
     assert!(s.read_live_telemetry().is_err());
 }
+
+#[test]
+fn live_enet_reads_svk_cafd_safely_and_refuses_kwp_coding() {
+    use handos_core::{
+        BackupManager, DiagnosticFrame, EcuInfo, HandosSession, Transport, TransportMode,
+    };
+
+    struct SvkBus;
+    impl Transport for SvkBus {
+        fn exchange(&mut self, req: &DiagnosticFrame) -> handos_core::Result<DiagnosticFrame> {
+            // Never allow KWP 0x21 / 0x3B on LiveEnet
+            assert_ne!(req.payload[0], 0x21);
+            assert_ne!(req.payload[0], 0x3B);
+            assert_ne!(req.payload[0], 0x2E);
+            // UDS 0x22 0xF1 0x01 (SVK) with a CAFD entry: 05 00 00 07 94 011 046 002
+            if req.payload == vec![0x22, 0xF1, 0x01] {
+                return Ok(DiagnosticFrame::diagnostic(
+                    0xF4,
+                    vec![
+                        0x62, 0xF1, 0x01, 0x01, 0x05, 0x00, 0x00, 0x07, 0x94, 0x11, 0x46, 0x02,
+                    ],
+                ));
+            }
+            Ok(DiagnosticFrame::diagnostic(0xF4, vec![0x7F, req.payload[0], 0x31]))
+        }
+        fn endpoint(&self) -> &str {
+            "mock-svk"
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let backups = BackupManager::new(dir.path()).unwrap();
+    let mut s = HandosSession::with_mode(SvkBus, backups, TransportMode::LiveEnet);
+    let ecu = EcuInfo {
+        address: 0x40,
+        name: "FEM_BODY".to_string(),
+        description: String::new(),
+        coding_index: "FEM_BODY_LIVE".to_string(),
+    };
+    let fw = s.read_ecu_firmware(&ecu).unwrap();
+    assert!(fw.contains("CAFD_00000794_017_070_002"), "fw={fw}");
+
+    let err = s.read_ecu_coding(&ecu).unwrap_err().to_string();
+    assert!(err.contains("CAFD_00000794_017_070_002"), "err={err}");
+}
