@@ -117,7 +117,8 @@ impl DiagnosticFrame {
         let body_len = u32::from_be_bytes(len_buf) as usize;
         if !(4..=4 * 1024 * 1024).contains(&body_len) {
             return Err(HandosError::Protocol(format!(
-                "invalid frame body length: {body_len}"
+                "invalid frame body length: {body_len} (raw header bytes: {})",
+                hex_dump(&len_buf)
             )));
         }
 
@@ -162,6 +163,15 @@ impl DiagnosticFrame {
         }
         Ok(&self.payload[1..])
     }
+}
+
+/// Formats bytes as space-separated hex for diagnostics/logging.
+pub fn hex_dump(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Computes standard BMW KWP2000/DS2 XOR checksum over a byte slice.

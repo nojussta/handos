@@ -182,8 +182,17 @@ impl MhdWifiTransport {
 
 impl Transport for MhdWifiTransport {
     fn exchange(&mut self, request: &DiagnosticFrame) -> Result<DiagnosticFrame> {
-        request.write_to(&mut self.stream)?;
-        DiagnosticFrame::read_from(&mut self.stream)
+        let tx = request.encode();
+        self.stream.write_all(&tx)?;
+        self.stream.flush()?;
+        DiagnosticFrame::read_from(&mut self.stream).map_err(|e| match e {
+            HandosError::Protocol(msg) => HandosError::Protocol(format!(
+                "{msg}; endpoint={}; sent: {}",
+                self.endpoint,
+                crate::protocol::hex_dump(&tx)
+            )),
+            other => other,
+        })
     }
 
     fn endpoint(&self) -> &str {
