@@ -1,0 +1,74 @@
+name: Debug APK (fast)
+
+# Fast arm64-only debug APK for sideloading from any feature branch.
+# Triggers: push to feature/** / fix/** / debug/** branches, or manually from any branch.
+on:
+  push:
+    branches: ["feature/**", "fix/**", "debug/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: debug-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  debug-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: aarch64-linux-android
+          components: ""
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Ensure Android SDK 35 is installed
+        shell: bash
+        run: |
+          SDK_MGR="$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          yes | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
+          "$SDK_MGR" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+
+      # Rust debug profile + arm64 only = much faster than the release pipeline.
+      - name: Build libhandos_core.so (arm64, debug)
+        run: cargo ndk -t arm64-v8a -o apps/android/app/src/main/jniLibs build -p handos-core
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Assemble debug APK
+        working-directory: apps/android
+        env:
+          ANDROID_VERSION_NAME: 0.0.0-debug.${{ github.run_number }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+        run: gradle assembleDebug --console=plain --build-cache -Pandroid.injected.build.abi=arm64-v8a
+
+      - name: Name APK after branch and commit
+        id: name
+        run: |
+          BRANCH="$(echo "${GITHUB_REF_NAME}" | tr '/' '-')"
+          OUT="handos-debug-${BRANCH}-${GITHUB_SHA::7}.apk"
+          cp apps/android/app/build/outputs/apk/debug/app-debug.apk "$OUT"
+          echo "apk=$OUT" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.name.outputs.apk }}
+          path: ${{ steps.name.outputs.apk }}
+          retention-days: 7
+          compression-level: 0
