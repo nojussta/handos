@@ -1221,7 +1221,13 @@ fn live_enet_reads_uds_dtcs_and_rejects_simulator_only_features() {
     struct UdsBus;
     impl Transport for UdsBus {
         fn exchange(&mut self, req: &DiagnosticFrame) -> handos_core::Result<DiagnosticFrame> {
-            assert_eq!(req.payload, vec![0x19, 0x02, 0xFF]);
+            if req.payload == vec![0x10, 0x03] {
+                return Ok(DiagnosticFrame::diagnostic(0xF4, vec![0x50, 0x03]));
+            }
+            if req.payload == vec![0x14, 0xFF, 0xFF, 0xFF] {
+                return Ok(DiagnosticFrame::diagnostic(0xF4, vec![0x54]));
+            }
+            assert_eq!(req.payload, vec![0x19, 0x02, 0x0D]);
             // 59 02 <mask> + one DTC (930601, status 0x09)
             Ok(DiagnosticFrame::diagnostic(
                 0xF4,
@@ -1246,6 +1252,7 @@ fn live_enet_reads_uds_dtcs_and_rejects_simulator_only_features() {
     assert_eq!(dtcs.len(), 1);
     assert_eq!(dtcs[0].code, "930601");
     assert!(dtcs[0].active);
+    s.clear_dtcs(&ecu).unwrap();
     assert!(s.read_live_telemetry().is_err());
 }
 

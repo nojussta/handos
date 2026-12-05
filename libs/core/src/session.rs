@@ -719,10 +719,11 @@ impl<T: Transport> HandosSession<T> {
         Ok(dtcs)
     }
 
-    /// UDS `0x19 0x02 <mask>` (reportDTCByStatusMask) used by F-series ECUs over ENET.
+    /// UDS `0x19 0x02 0x0D` (reportDTCByStatusMask: testFailed | pendingDTC | confirmedDTC)
+    /// used by F-series ECUs over ENET.
     /// Response: `59 02 <availabilityMask>` then 4-byte entries (3 DTC bytes + status).
     fn read_dtcs_uds(&mut self, ecu: &EcuInfo) -> Result<Vec<Dtc>> {
-        let req = DiagnosticFrame::diagnostic(ecu.address, vec![0x19, 0x02, 0xFF]);
+        let req = DiagnosticFrame::diagnostic(ecu.address, vec![0x19, 0x02, 0x0D]);
         let resp = self.transport.exchange(&req)?;
         let payload = resp.check_positive(&ecu.name, 0x19)?;
         let entries = payload.get(2..).unwrap_or(&[]);
@@ -834,13 +835,21 @@ impl<T: Transport> HandosSession<T> {
 
     /// Clears fault codes (error memory) on a specific ECU.
     pub fn clear_dtcs(&mut self, ecu: &EcuInfo) -> Result<()> {
-        let clear = if self.mode == TransportMode::LiveEnet {
-            // UDS ClearDiagnosticInformation, group of DTC = all (0xFFFFFF)
-            vec![sid::CLEAR_DTC, 0xFF, 0xFF, 0xFF]
-        } else {
-            vec![sid::CLEAR_DTC, 0xFF, 0x00]
-        };
-        let req = DiagnosticFrame::diagnostic(ecu.address, clear);
+        if self.mode == TransportMode::LiveEnet {
+            // Some BMW F-series ECUs require Extended Diagnostic Session (0x10 0x03) before 0x14.
+            let _ = self.transport.exchange(&DiagnosticFrame::diagnostic(
+                ecu.address,
+                vec![sid::START_DIAGNOSTIC_SESSION, 0x03],
+            ));
+            let req = DiagnosticFrame::diagnostic(
+                ecu.address,
+                vec![sid::CLEAR_DTC, 0xFF, 0xFF, 0xFF],
+            );
+            let resp = self.transport.exchange(&req)?;
+            let _ = resp.check_positive(&ecu.name, sid::CLEAR_DTC)?;
+            return Ok(());
+        }
+        let req = DiagnosticFrame::diagnostic(ecu.address, vec![sid::CLEAR_DTC, 0xFF, 0x00]);
         let resp = self.transport.exchange(&req)?;
         let _ = resp.check_positive(&ecu.name, sid::CLEAR_DTC)?;
         Ok(())

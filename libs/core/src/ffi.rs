@@ -288,10 +288,18 @@ pub fn clear_dtcs_json(host: &str, backup_dir: &str) -> String {
     let res = with_session(host, backup_dir, |session| {
         let info = session.scan_vehicle()?;
         let mut cleared = 0usize;
+        let mut errors = Vec::new();
         for ecu in &info.ecus {
-            if session.clear_dtcs(ecu).is_ok() {
-                cleared += 1;
+            match session.clear_dtcs(ecu) {
+                Ok(()) => cleared += 1,
+                Err(e) => errors.push(format!("{}: {e}", ecu.name)),
             }
+        }
+        if cleared == 0 && !errors.is_empty() {
+            return Err(HandosError::Protocol(format!(
+                "no ECUs accepted fault clear: {}",
+                errors.join(" | ")
+            )));
         }
         Ok(cleared)
     });
