@@ -115,7 +115,12 @@ where
 
     let transport = connect_transport(host)?;
     let backups = BackupManager::new(backup_dir)?;
-    let mut session = HandosSession::new(transport, backups);
+    let mode = if crate::transport::endpoint_uses_hsfz(host) {
+        TransportMode::LiveEnet
+    } else {
+        TransportMode::Simulator
+    };
+    let mut session = HandosSession::with_mode(transport, backups, mode);
     let result = op(&mut session)?;
     *guard = Some(CachedSession {
         host: host.to_string(),

@@ -142,6 +142,18 @@ impl Write for BorrowedFdStream {
 pub struct MhdWifiTransport {
     stream: TcpStream,
     endpoint: String,
+    /// `true` = real BMW HSFZ framing (physical adapter); `false` = Handos bridge framing
+    /// (simulator / loopback test servers).
+    hsfz: bool,
+}
+
+/// Loopback endpoints are the Handos simulator / test servers (bridge framing);
+/// anything else is a physical adapter speaking HSFZ.
+pub fn endpoint_uses_hsfz(address: &str) -> bool {
+    address
+        .parse::<SocketAddr>()
+        .map(|a| !a.ip().is_loopback())
+        .unwrap_or_else(|_| !address.starts_with("localhost"))
 }
 
 impl MhdWifiTransport {
@@ -176,16 +188,26 @@ impl MhdWifiTransport {
         Ok(Self {
             stream,
             endpoint: address.to_string(),
+            hsfz: endpoint_uses_hsfz(address),
         })
     }
 }
 
 impl Transport for MhdWifiTransport {
     fn exchange(&mut self, request: &DiagnosticFrame) -> Result<DiagnosticFrame> {
-        let tx = request.encode();
+        let tx = if self.hsfz {
+            request.encode_hsfz()
+        } else {
+            request.encode()
+        };
         self.stream.write_all(&tx)?;
         self.stream.flush()?;
-        DiagnosticFrame::read_from(&mut self.stream).map_err(|e| match e {
+        let rx = if self.hsfz {
+            DiagnosticFrame::read_hsfz(&mut self.stream)
+        } else {
+            DiagnosticFrame::read_from(&mut self.stream)
+        };
+        rx.map_err(|e| match e {
             HandosError::Protocol(msg) => {
                 // Capture whatever else the adapter sent so the real wire format can be identified.
                 let mut extra = Vec::new();

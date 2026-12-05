@@ -139,6 +139,75 @@ impl DiagnosticFrame {
         })
     }
 
+    /// Encodes as a BMW HSFZ (ENET) frame: `len(4, = src+tgt+data)`, `control(2)`, `src`, `tgt`, `data`.
+    pub fn encode_hsfz(&self) -> Vec<u8> {
+        let len = (2 + self.payload.len()) as u32;
+        let mut buf = Vec::with_capacity(6 + len as usize);
+        buf.extend_from_slice(&len.to_be_bytes());
+        buf.extend_from_slice(&(self.payload_type as u16).to_be_bytes());
+        buf.push(self.source);
+        buf.push(self.target);
+        buf.extend_from_slice(&self.payload);
+        buf
+    }
+
+    /// Reads the next HSFZ diagnostic frame, skipping ack (`0x0002`) / alive-check frames and
+    /// turning adapter error frames (`0x0040`..`0x00FF`) into protocol errors.
+    pub fn read_hsfz<R: Read>(reader: &mut R) -> Result<Self> {
+        loop {
+            let mut hdr = [0u8; 6];
+            reader.read_exact(&mut hdr)?;
+            let len = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+            let ctrl = u16::from_be_bytes([hdr[4], hdr[5]]);
+            if len > 4 * 1024 * 1024 {
+                return Err(HandosError::Protocol(format!(
+                    "invalid HSFZ length {len} (header: {})",
+                    hex_dump(&hdr)
+                )));
+            }
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body)?;
+
+            match ctrl {
+                0x0001 => {
+                    if body.len() < 2 {
+                        return Err(HandosError::Protocol(format!(
+                            "short HSFZ diagnostic frame: {}",
+                            hex_dump(&body)
+                        )));
+                    }
+                    return Ok(Self {
+                        payload_type: PayloadType::Diagnostic,
+                        source: body[0],
+                        target: body[1],
+                        payload: body[2..].to_vec(),
+                    });
+                }
+                // Ack of our request, alive check / status: keep waiting for the real response.
+                0x0002 | 0x0011 | 0x0012 | 0x0013 => continue,
+                0x0040..=0x00FF => {
+                    let meaning = match ctrl {
+                        0x0040 => "incorrect tester address",
+                        0x0041 => "incorrect control word",
+                        0x0042 => "incorrect format",
+                        0x00FF => "out of memory",
+                        _ => "adapter error",
+                    };
+                    return Err(HandosError::Protocol(format!(
+                        "HSFZ error 0x{ctrl:04X} ({meaning}); data: {}",
+                        hex_dump(&body)
+                    )));
+                }
+                other => {
+                    return Err(HandosError::Protocol(format!(
+                        "unexpected HSFZ control word 0x{other:04X}; data: {}",
+                        hex_dump(&body)
+                    )));
+                }
+            }
+        }
+    }
+
     /// Checks whether a diagnostic response is a KWP/UDS negative response (`0x7F`).
     pub fn check_positive(&self, ecu_name: &str, expected_sid: u8) -> Result<&[u8]> {
         if self.payload.is_empty() {
@@ -190,5 +259,30 @@ pub fn nrc_description(nrc: u8) -> &'static str {
         0x33 => "securityAccessDenied",
         0x78 => "requestCorrectlyReceivedResponsePending",
         _ => "unknownNegativeResponse",
+    }
+}
+
+#[cfg(test)]
+mod hsfz_tests {
+    use super::*;
+
+    #[test]
+    fn hsfz_encode_matches_wire_format() {
+        let f = DiagnosticFrame::diagnostic(0x12, vec![0x22, 0xF1, 0x90]);
+        assert_eq!(
+            f.encode_hsfz(),
+            vec![0, 0, 0, 5, 0, 1, 0xF4, 0x12, 0x22, 0xF1, 0x90]
+        );
+    }
+
+    #[test]
+    fn hsfz_read_skips_ack_and_reports_errors() {
+        let mut ok: &[u8] = &[0, 0, 0, 4, 0, 2, 0xF4, 0x12, 0x22, 0xF1, 0, 0, 0, 4, 0, 1, 0x12, 0xF4, 0x62, 0x01];
+        let r = DiagnosticFrame::read_hsfz(&mut ok).unwrap();
+        assert_eq!((r.source, r.target, r.payload), (0x12, 0xF4, vec![0x62, 0x01]));
+
+        let mut err: &[u8] = &[0, 0, 0, 0, 0, 0x42];
+        let e = DiagnosticFrame::read_hsfz(&mut err).unwrap_err().to_string();
+        assert!(e.contains("incorrect format"), "{e}");
     }
 }
