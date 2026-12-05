@@ -75,30 +75,58 @@ impl<T: Transport> HandosSession<T> {
             return Ok(info);
         }
 
-        let probe_targets: &[(u8, &str, &str)] = &[
-            (0x12, "DME", "Digital Motor Electronics"),
-            (0x00, "CAS", "Car Access System / ZKE"),
-            (0x72, "FRM", "Footwell Module / FEM_BODY"),
-            (0x60, "KOMBI", "Instrument Cluster"),
-            (0x63, "HU_NBT2", "Head Unit / Infotainment"),
-            (0x5B, "IHKA", "Climate Control"),
-            (0x40, "FEM_BODY", "Front Electronic Module (F-series)"),
-            (0x10, "ZGW", "Central Gateway (F-series)"),
-        ];
+        let probe_targets: &[(u8, &str, &str)] = if self.mode == TransportMode::LiveEnet {
+            &[
+                (0x12, "DME", "Digital Motor Electronics"),
+                (0x40, "FEM_BODY", "Front Electronic Module (F-series)"),
+                (0x60, "KOMBI", "Instrument Cluster"),
+                (0x63, "HU_NBT2", "Head Unit / Infotainment"),
+                (0x78, "IHKA", "Climate Control"),
+                (0x10, "ZGW", "Central Gateway (F-series)"),
+                (0x18, "EGS", "Transmission Control"),
+                (0x29, "DSC", "Dynamic Stability Control"),
+            ]
+        } else {
+            &[
+                (0x12, "DME", "Digital Motor Electronics"),
+                (0x00, "CAS", "Car Access System / ZKE"),
+                (0x72, "FRM", "Footwell Module / FEM_BODY"),
+                (0x60, "KOMBI", "Instrument Cluster"),
+                (0x63, "HU_NBT2", "Head Unit / Infotainment"),
+                (0x5B, "IHKA", "Climate Control"),
+                (0x40, "FEM_BODY", "Front Electronic Module (F-series)"),
+                (0x10, "ZGW", "Central Gateway (F-series)"),
+            ]
+        };
+
+        let probe_sid = if self.mode == TransportMode::LiveEnet {
+            sid::TESTER_PRESENT
+        } else {
+            sid::READ_ECU_ID
+        };
+        let probe_sub = if self.mode == TransportMode::LiveEnet {
+            0x00
+        } else {
+            0x80
+        };
 
         let mut ecus = Vec::new();
         let mut nrc_only_ecus = Vec::new();
         let mut probe_errors: Vec<String> = Vec::new();
         for &(addr, default_name, desc) in probe_targets {
-            let req = DiagnosticFrame::diagnostic(addr, vec![sid::READ_ECU_ID, 0x80]);
+            let req = DiagnosticFrame::diagnostic(addr, vec![probe_sid, probe_sub]);
             match self.transport.exchange(&req) {
-                Ok(resp) => match resp.check_positive(default_name, sid::READ_ECU_ID) {
+                Ok(resp) => match resp.check_positive(default_name, probe_sid) {
                     Ok(payload) => {
-                        let coding_index = String::from_utf8_lossy(payload)
-                            .trim_matches(|c: char| {
-                                c.is_control() || c == '\0' || c.is_whitespace()
-                            })
-                            .to_string();
+                        let coding_index = if self.mode == TransportMode::LiveEnet {
+                            String::new()
+                        } else {
+                            String::from_utf8_lossy(payload)
+                                .trim_matches(|c: char| {
+                                    c.is_control() || c == '\0' || c.is_whitespace()
+                                })
+                                .to_string()
+                        };
                         let name = if addr == 0x72 && coding_index.to_uppercase().contains("FEM") {
                             "FEM_BODY"
                         } else {
@@ -592,6 +620,9 @@ impl<T: Transport> HandosSession<T> {
     /// Reads fault codes (DTCs / error memory) from a specific ECU and enriches
     /// descriptions using the offline BMW/OBD DTC catalog.
     pub fn read_dtcs(&mut self, ecu: &EcuInfo) -> Result<Vec<Dtc>> {
+        if self.mode == TransportMode::LiveEnet {
+            return self.read_dtcs_uds(ecu);
+        }
         let req_payload = if self.mode == TransportMode::Simulator {
             vec![sid::READ_DTC, 0x00]
         } else {
@@ -628,8 +659,35 @@ impl<T: Transport> HandosSession<T> {
         Ok(dtcs)
     }
 
+    /// UDS `0x19 0x02 <mask>` (reportDTCByStatusMask) used by F-series ECUs over ENET.
+    /// Response: `59 02 <availabilityMask>` then 4-byte entries (3 DTC bytes + status).
+    fn read_dtcs_uds(&mut self, ecu: &EcuInfo) -> Result<Vec<Dtc>> {
+        let req = DiagnosticFrame::diagnostic(ecu.address, vec![0x19, 0x02, 0xFF]);
+        let resp = self.transport.exchange(&req)?;
+        let payload = resp.check_positive(&ecu.name, 0x19)?;
+        let entries = payload.get(2..).unwrap_or(&[]);
+        let mut dtcs = Vec::new();
+        for chunk in entries.chunks_exact(4) {
+            let code = format!("{:02X}{:02X}{:02X}", chunk[0], chunk[1], chunk[2]);
+            let status = chunk[3];
+            dtcs.push(Dtc {
+                ecu: ecu.name.clone(),
+                description: resolve_dtc_description(&code, ""),
+                code,
+                // bit0 = testFailed, bit3 = confirmedDTC
+                active: status & 0x09 != 0,
+            });
+        }
+        Ok(dtcs)
+    }
+
     /// Reads live engine/vehicle telemetry (boost, oil temp, coolant temp, RPM, voltage).
     pub fn read_live_telemetry(&mut self) -> Result<TelemetrySample> {
+        if self.mode != TransportMode::Simulator {
+            return Err(HandosError::Protocol(
+                "live telemetry is not implemented for physical adapters yet".to_string(),
+            ));
+        }
         let req = DiagnosticFrame::adapter_control(vec![sid::READ_TELEMETRY]);
         let resp = self.transport.exchange(&req)?;
         let payload = resp.check_positive("GATEWAY", sid::READ_TELEMETRY)?;
@@ -639,6 +697,12 @@ impl<T: Transport> HandosSession<T> {
 
     /// Executes a BMW maintenance/service job (e.g. battery registration, CBS reset).
     pub fn run_service_job(&mut self, job: ServiceJob) -> Result<ServiceReport> {
+        if self.mode != TransportMode::Simulator {
+            return Err(HandosError::Protocol(
+                "service jobs (battery registration / CBS reset) are not implemented for physical adapters yet"
+                    .to_string(),
+            ));
+        }
         let vehicle = match &self.cached_vehicle {
             Some(v) => v.clone(),
             None => self.scan_vehicle()?,
@@ -710,7 +774,13 @@ impl<T: Transport> HandosSession<T> {
 
     /// Clears fault codes (error memory) on a specific ECU.
     pub fn clear_dtcs(&mut self, ecu: &EcuInfo) -> Result<()> {
-        let req = DiagnosticFrame::diagnostic(ecu.address, vec![sid::CLEAR_DTC, 0xFF, 0x00]);
+        let clear = if self.mode == TransportMode::LiveEnet {
+            // UDS ClearDiagnosticInformation, group of DTC = all (0xFFFFFF)
+            vec![sid::CLEAR_DTC, 0xFF, 0xFF, 0xFF]
+        } else {
+            vec![sid::CLEAR_DTC, 0xFF, 0x00]
+        };
+        let req = DiagnosticFrame::diagnostic(ecu.address, clear);
         let resp = self.transport.exchange(&req)?;
         let _ = resp.check_positive(&ecu.name, sid::CLEAR_DTC)?;
         Ok(())

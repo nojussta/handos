@@ -275,7 +275,9 @@ pub fn read_dtcs_json(host: &str, backup_dir: &str) -> String {
         let info = session.scan_vehicle()?;
         let mut all = Vec::new();
         for ecu in &info.ecus {
-            all.extend(session.read_dtcs(ecu)?);
+            if let Ok(dtcs) = session.read_dtcs(ecu) {
+                all.extend(dtcs);
+            }
         }
         Ok(all)
     });
@@ -285,10 +287,13 @@ pub fn read_dtcs_json(host: &str, backup_dir: &str) -> String {
 pub fn clear_dtcs_json(host: &str, backup_dir: &str) -> String {
     let res = with_session(host, backup_dir, |session| {
         let info = session.scan_vehicle()?;
+        let mut cleared = 0usize;
         for ecu in &info.ecus {
-            session.clear_dtcs(ecu)?;
+            if session.clear_dtcs(ecu).is_ok() {
+                cleared += 1;
+            }
         }
-        Ok(info.ecus.len())
+        Ok(cleared)
     });
     to_json_response(res)
 }

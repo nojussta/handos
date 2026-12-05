@@ -13,12 +13,26 @@ import java.net.Socket
  * stays routed over WiFi even when Android detects no internet on the MHD AP.
  */
 object MhdWifiBinder {
-    fun findWifiNetwork(context: Context): Network? {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
-        return cm.allNetworks.firstOrNull { network ->
+    fun findWifiNetworks(context: Context): List<Network> {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return emptyList()
+        return cm.allNetworks.filter { network ->
             val caps = cm.getNetworkCapabilities(network)
             caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
         }
+    }
+
+    fun findWifiNetwork(context: Context): Network? {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val wifiNetworks = findWifiNetworks(context)
+        // Prefer a WiFi network whose gateway or addresses are in 192.168.4.x, or an unvalidated
+        // WiFi network (MHD AP has no internet).
+        return wifiNetworks.firstOrNull { net ->
+            val lp = cm.getLinkProperties(net)
+            lp?.linkAddresses?.any { it.address?.hostAddress?.startsWith("192.168.4.") == true } == true
+        } ?: wifiNetworks.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } ?: wifiNetworks.firstOrNull()
     }
 
     fun getWifiGatewayHost(context: Context): String? {
@@ -32,20 +46,25 @@ object MhdWifiBinder {
         return gateway?.hostAddress
     }
 
-    fun probeTcpEndpoint(network: Network?, hostPort: String, timeoutMs: Int = 700): Boolean {
+    fun probeTcpEndpoint(network: Network?, hostPort: String, timeoutMs: Int = 2000): Boolean {
         val idx = hostPort.lastIndexOf(':')
         if (idx <= 0 || idx >= hostPort.length - 1) return false
         val host = hostPort.substring(0, idx).trim()
         val port = hostPort.substring(idx + 1).trim().toIntOrNull() ?: return false
-        return try {
-            val socket = network?.socketFactory?.createSocket() ?: Socket()
-            socket.use { s ->
-                s.connect(InetSocketAddress(host, port), timeoutMs)
-                true
+        val networksToTry: List<Network?> = if (network != null) listOf(network, null) else listOf(null)
+        for (net in networksToTry) {
+            val ok = try {
+                val socket = net?.socketFactory?.createSocket() ?: Socket()
+                socket.use { s ->
+                    s.connect(InetSocketAddress(host, port), timeoutMs)
+                    true
+                }
+            } catch (_: Exception) {
+                false
             }
-        } catch (_: Exception) {
-            false
+            if (ok) return true
         }
+        return false
     }
 
     fun bindProcessToWifi(context: Context): Boolean {

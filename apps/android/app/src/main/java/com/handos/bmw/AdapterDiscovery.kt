@@ -52,7 +52,7 @@ object AdapterDiscovery {
         val mhdAdapters = coroutineScope {
             candidates.map { candidate ->
                 async {
-                    val reachable = MhdWifiBinder.probeTcpEndpoint(wifiNetwork, candidate, timeoutMs = 700)
+                    val reachable = MhdWifiBinder.probeTcpEndpoint(wifiNetwork, candidate, timeoutMs = 2000)
                     if (reachable) {
                         DetectedAdapter(
                             id = "mhd:$candidate",

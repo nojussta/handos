@@ -1211,3 +1211,40 @@ fn qnx_head_unit_ssh_client_backs_up_and_uploads_verified_file() {
         .upload_file(&local_bin, "/var/opt/hmi/data/ID5/Plugins/AA/aa_daemon")
         .unwrap();
 }
+
+#[test]
+fn live_enet_reads_uds_dtcs_and_rejects_simulator_only_features() {
+    use handos_core::{
+        BackupManager, DiagnosticFrame, EcuInfo, HandosSession, Transport, TransportMode,
+    };
+
+    struct UdsBus;
+    impl Transport for UdsBus {
+        fn exchange(&mut self, req: &DiagnosticFrame) -> handos_core::Result<DiagnosticFrame> {
+            assert_eq!(req.payload, vec![0x19, 0x02, 0xFF]);
+            // 59 02 <mask> + one DTC (930601, status 0x09)
+            Ok(DiagnosticFrame::diagnostic(
+                0xF4,
+                vec![0x59, 0x02, 0xFF, 0x93, 0x06, 0x01, 0x09],
+            ))
+        }
+        fn endpoint(&self) -> &str {
+            "mock-uds"
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let backups = BackupManager::new(dir.path()).unwrap();
+    let mut s = HandosSession::with_mode(UdsBus, backups, TransportMode::LiveEnet);
+    let ecu = EcuInfo {
+        address: 0x12,
+        name: "DME".to_string(),
+        description: String::new(),
+        coding_index: String::new(),
+    };
+    let dtcs = s.read_dtcs(&ecu).unwrap();
+    assert_eq!(dtcs.len(), 1);
+    assert_eq!(dtcs[0].code, "930601");
+    assert!(dtcs[0].active);
+    assert!(s.read_live_telemetry().is_err());
+}
