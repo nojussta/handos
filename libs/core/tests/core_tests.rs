@@ -1300,3 +1300,26 @@ fn live_enet_reads_svk_cafd_safely_and_refuses_kwp_coding() {
     let err = s.read_ecu_coding(&ecu).unwrap_err().to_string();
     assert!(err.contains("CAFD_00000794_017_070_002"), "err={err}");
 }
+
+#[test]
+fn scan_vehicle_returns_connection_error_when_socket_breaks() {
+    use handos_core::{BackupManager, DiagnosticFrame, HandosError, HandosSession, Transport, TransportMode};
+
+    struct DeadBus;
+    impl Transport for DeadBus {
+        fn exchange(&mut self, _req: &DiagnosticFrame) -> handos_core::Result<DiagnosticFrame> {
+            Err(HandosError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "Broken pipe",
+            )))
+        }
+        fn endpoint(&self) -> &str {
+            "192.168.4.1:6801"
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let backups = BackupManager::new(dir.path()).unwrap();
+    let mut s = HandosSession::with_mode(DeadBus, backups, TransportMode::LiveEnet);
+    assert!(matches!(s.scan_vehicle(), Err(HandosError::Connection { .. })));
+}

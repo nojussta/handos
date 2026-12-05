@@ -121,6 +121,12 @@ where
         TransportMode::Simulator
     };
     let mut session = HandosSession::with_mode(transport, backups, mode);
+    if let Some(parent) = std::path::Path::new(backup_dir).parent() {
+        let schemas_dir = parent.join("schemas");
+        if let Ok(reg) = crate::schema_registry::SchemaRegistry::load(&schemas_dir) {
+            *session.schema_registry_mut() = reg;
+        }
+    }
     let result = op(&mut session)?;
     *guard = Some(CachedSession {
         host: host.to_string(),
@@ -335,6 +341,11 @@ pub fn import_schema_json(schemas_dir: &str, file_name: &str, content: &str) -> 
         let reg = crate::schema_registry::SchemaRegistry::load(dir)?;
         Ok(reg.len())
     })();
+    to_json_response(res)
+}
+
+pub fn fetch_cafd_schema_json(schemas_dir: &str, cafd_id: &str, base_url: &str) -> String {
+    let res = crate::schema_registry::SchemaRegistry::fetch_and_cache(schemas_dir, cafd_id, base_url);
     to_json_response(res)
 }
 

@@ -113,6 +113,7 @@ impl<T: Transport> HandosSession<T> {
         let mut ecus = Vec::new();
         let mut nrc_only_ecus = Vec::new();
         let mut probe_errors: Vec<String> = Vec::new();
+        let mut io_errors = 0usize;
         for &(addr, default_name, desc) in probe_targets {
             let req = DiagnosticFrame::diagnostic(addr, vec![probe_sid, probe_sub]);
             match self.transport.exchange(&req) {
@@ -156,9 +157,19 @@ impl<T: Transport> HandosSession<T> {
                             coding_index: format!("{default_name}_LIVE"),
                         });
                     }
-                    Err(e) => probe_errors.push(format!("{default_name}@0x{addr:02X}: {e}")),
+                    Err(e) => {
+                        if matches!(e, HandosError::Io(_) | HandosError::Connection { .. }) {
+                            io_errors += 1;
+                        }
+                        probe_errors.push(format!("{default_name}@0x{addr:02X}: {e}"));
+                    }
                 },
-                Err(e) => probe_errors.push(format!("{default_name}@0x{addr:02X}: {e}")),
+                Err(e) => {
+                    if matches!(e, HandosError::Io(_) | HandosError::Connection { .. }) {
+                        io_errors += 1;
+                    }
+                    probe_errors.push(format!("{default_name}@0x{addr:02X}: {e}"));
+                }
             }
         }
 
@@ -166,8 +177,14 @@ impl<T: Transport> HandosSession<T> {
         ecus.extend(nrc_only_ecus);
 
         if ecus.is_empty() {
+            if io_errors > 0 {
+                return Err(HandosError::Connection {
+                    address: self.transport.endpoint().to_string(),
+                    reason: probe_errors.join(" | "),
+                });
+            }
             return Err(HandosError::Protocol(format!(
-                "no BMW ECUs responded to live diagnostic probe (0x1A 0x80): {}",
+                "no BMW ECUs responded to live diagnostic probe (0x{probe_sid:02X} 0x{probe_sub:02X}): {}",
                 probe_errors.join(" | ")
             )));
         }
