@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   debug-apk:
@@ -67,10 +67,18 @@ jobs:
           test -n "$APK"
           cp "$APK" "$OUT"
           echo "apk=$OUT" >> "$GITHUB_OUTPUT"
+          echo "tag=alpha-${BRANCH}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ steps.name.outputs.apk }}
-          path: ${{ steps.name.outputs.apk }}
-          retention-days: 7
-          compression-level: 0
+      # Rolling per-branch prerelease: one stable tag per branch, APK replaced on each push.
+      - name: Publish alpha prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.name.outputs.tag }}
+          APK: ${{ steps.name.outputs.apk }}
+        run: |
+          gh release delete "$TAG" --cleanup-tag --yes || true
+          gh release create "$TAG" "$APK" \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Alpha: ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}" \
+            --notes "Debug APK (arm64) built from \`${GITHUB_REF_NAME}\` at ${GITHUB_SHA}. Sideload only."
