@@ -82,39 +82,66 @@ impl<T: Transport> HandosSession<T> {
             (0x60, "KOMBI", "Instrument Cluster"),
             (0x63, "HU_NBT2", "Head Unit / Infotainment"),
             (0x5B, "IHKA", "Climate Control"),
+            (0x40, "FEM_BODY", "Front Electronic Module (F-series)"),
+            (0x10, "ZGW", "Central Gateway (F-series)"),
         ];
 
         let mut ecus = Vec::new();
+        let mut nrc_only_ecus = Vec::new();
+        let mut probe_errors: Vec<String> = Vec::new();
         for &(addr, default_name, desc) in probe_targets {
             let req = DiagnosticFrame::diagnostic(addr, vec![sid::READ_ECU_ID, 0x80]);
-            if let Ok(resp) = self.transport.exchange(&req) {
-                if let Ok(payload) = resp.check_positive(default_name, sid::READ_ECU_ID) {
-                    let coding_index = String::from_utf8_lossy(payload)
-                        .trim_matches(|c: char| c.is_control() || c == '\0' || c.is_whitespace())
-                        .to_string();
-                    let name = if addr == 0x72 && coding_index.to_uppercase().contains("FEM") {
-                        "FEM_BODY"
-                    } else {
-                        default_name
-                    };
-                    ecus.push(EcuInfo {
-                        address: addr,
-                        name: name.to_string(),
-                        description: desc.to_string(),
-                        coding_index: if coding_index.is_empty() {
-                            format!("{name}_LIVE")
+            match self.transport.exchange(&req) {
+                Ok(resp) => match resp.check_positive(default_name, sid::READ_ECU_ID) {
+                    Ok(payload) => {
+                        let coding_index = String::from_utf8_lossy(payload)
+                            .trim_matches(|c: char| {
+                                c.is_control() || c == '\0' || c.is_whitespace()
+                            })
+                            .to_string();
+                        let name = if addr == 0x72 && coding_index.to_uppercase().contains("FEM") {
+                            "FEM_BODY"
                         } else {
-                            coding_index
-                        },
-                    });
-                }
+                            default_name
+                        };
+                        ecus.push(EcuInfo {
+                            address: addr,
+                            name: name.to_string(),
+                            description: desc.to_string(),
+                            coding_index: if coding_index.is_empty() {
+                                format!("{name}_LIVE")
+                            } else {
+                                coding_index
+                            },
+                        });
+                    }
+                    // A negative response (e.g. UDS-only ECU rejecting KWP 0x1A) still proves the
+                    // ECU is present and reachable.
+                    Err(HandosError::NegativeResponse { nrc, message, .. }) => {
+                        probe_errors.push(format!(
+                            "{default_name}@0x{addr:02X}: NRC 0x{nrc:02X} ({message})"
+                        ));
+                        nrc_only_ecus.push(EcuInfo {
+                            address: addr,
+                            name: default_name.to_string(),
+                            description: desc.to_string(),
+                            coding_index: format!("{default_name}_LIVE"),
+                        });
+                    }
+                    Err(e) => probe_errors.push(format!("{default_name}@0x{addr:02X}: {e}")),
+                },
+                Err(e) => probe_errors.push(format!("{default_name}@0x{addr:02X}: {e}")),
             }
         }
 
+        // ECUs that answered positively come first so they are preferred as the primary target.
+        ecus.extend(nrc_only_ecus);
+
         if ecus.is_empty() {
-            return Err(HandosError::Protocol(
-                "no BMW ECUs responded to live diagnostic probe (0x1A 0x80)".to_string(),
-            ));
+            return Err(HandosError::Protocol(format!(
+                "no BMW ECUs responded to live diagnostic probe (0x1A 0x80): {}",
+                probe_errors.join(" | ")
+            )));
         }
 
         let primary_addr = ecus[0].address;
