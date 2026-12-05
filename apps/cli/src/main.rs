@@ -1,8 +1,10 @@
 use handos_core::{
     builtin_presets, BackupManager, HandosSession, MhdWifiTransport, DEFAULT_MHD_WIFI_HOST,
-    DEFAULT_MHD_WIFI_PORT,
+    DEFAULT_MHD_WIFI_PORT, TransportMode,
 };
 use std::env;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::process;
 use std::time::Duration;
 
@@ -48,6 +50,11 @@ fn main() {
         return;
     }
 
+    if positional[0] == "probe" {
+        probe(&host);
+        return;
+    }
+
     let transport = MhdWifiTransport::connect(&host, Duration::from_secs(5)).unwrap_or_else(|e| {
         eprintln!("Connection error: {e}");
         process::exit(1);
@@ -56,7 +63,12 @@ fn main() {
         eprintln!("Backup dir error: {e}");
         process::exit(1);
     });
-    let mut session = HandosSession::new(transport, backups);
+    let mode = if handos_core::endpoint_uses_hsfz(&host) {
+        TransportMode::LiveEnet
+    } else {
+        TransportMode::Simulator
+    };
+    let mut session = HandosSession::with_mode(transport, backups, mode);
 
     match positional[0].as_str() {
         "scan" => {
@@ -138,4 +150,80 @@ Commands:
   dtc-read             Read fault codes from all ECUs
   dtc-clear            Clear fault codes on all ECUs"
     );
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ")
+}
+
+/// Raw HSFZ probe: sends UDS/KWP requests to common BMW ECU addresses and prints every byte
+/// the adapter returns, so the real wire behaviour can be inspected without the app.
+fn probe(host: &str) {
+    let addr = host.parse().unwrap_or_else(|e| {
+        eprintln!("bad --host {host}: {e}");
+        process::exit(1);
+    });
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap_or_else(|e| {
+        eprintln!("connect {host} failed: {e}");
+        process::exit(1);
+    });
+    s.set_read_timeout(Some(Duration::from_millis(1500))).ok();
+    println!("connected to {host}");
+
+    // Anything unsolicited (banner / alive check)?
+    let mut buf = [0u8; 512];
+    if let Ok(n) = s.read(&mut buf) {
+        if n > 0 {
+            println!("unsolicited RX: {}", hex(&buf[..n]));
+        }
+    }
+
+    let targets: [(u8, &str); 8] = [
+        (0x12, "DME"),
+        (0x10, "ZGW"),
+        (0x40, "FEM"),
+        (0x60, "KOMBI"),
+        (0x63, "HU"),
+        (0x78, "IHKA"),
+        (0x18, "EGS"),
+        (0x29, "DSC"),
+    ];
+    let requests: [(&str, &[u8]); 3] = [
+        ("TesterPresent 3E 00", &[0x3E, 0x00]),
+        ("ReadDID VIN 22 F1 90", &[0x22, 0xF1, 0x90]),
+        ("KWP ReadEcuId 1A 80", &[0x1A, 0x80]),
+    ];
+    for (addr, name) in targets {
+        for (label, data) in requests {
+            let mut frame = Vec::new();
+            frame.extend_from_slice(&((2 + data.len()) as u32).to_be_bytes());
+            frame.extend_from_slice(&[0x00, 0x01, 0xF4, addr]);
+            frame.extend_from_slice(data);
+            println!("\n>> {name}@0x{addr:02X} {label}\n   TX {}", hex(&frame));
+            if s.write_all(&frame).is_err() {
+                println!("   write failed (connection closed?)");
+                return;
+            }
+            let mut got = Vec::new();
+            loop {
+                match s.read(&mut buf) {
+                    Ok(0) => {
+                        println!("   connection closed by adapter");
+                        return;
+                    }
+                    Ok(n) => {
+                        got.extend_from_slice(&buf[..n]);
+                        s.set_read_timeout(Some(Duration::from_millis(400))).ok();
+                    }
+                    Err(_) => break,
+                }
+            }
+            s.set_read_timeout(Some(Duration::from_millis(1500))).ok();
+            if got.is_empty() {
+                println!("   RX (nothing within timeout)");
+            } else {
+                println!("   RX {}", hex(&got));
+            }
+        }
+    }
 }

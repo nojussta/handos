@@ -27,7 +27,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -699,6 +701,7 @@ fun HandosApp(
 
     fun runNative(
         actionName: String,
+        onSuccessMessage: ((Any?) -> String)? = null,
         onSuccess: ((Any?) -> Unit)? = null,
         block: () -> String,
     ) {
@@ -714,7 +717,11 @@ fun HandosApp(
             if (json.optBoolean("ok", false)) {
                 val data = json.opt("data")
                 onSuccess?.invoke(data)
-                statusText = data?.toString() ?: "Done."
+                statusText = onSuccessMessage?.invoke(data) ?: when (data) {
+                    is JSONArray -> "$actionName complete (${data.length()} items)."
+                    is JSONObject -> "$actionName complete."
+                    else -> data?.toString() ?: "Done."
+                }
             } else {
                 statusText = "Error: ${json.optString("error", "Unknown error")}"
             }
@@ -1011,11 +1018,15 @@ fun HandosApp(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 120.dp),
             ) {
                 Text(
                     text = statusText,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1195,6 +1206,13 @@ fun HandosApp(
                                             }
                                             runNative(
                                                 "Scanning vehicle",
+                                                onSuccessMessage = { data ->
+                                                    val obj = data as? JSONObject
+                                                    val vin = obj?.optString("vin").orEmpty()
+                                                    val chassis = obj?.optString("chassis").orEmpty()
+                                                    val count = obj?.optJSONArray("ecus")?.length() ?: 0
+                                                    "Connected: $vin ($chassis, $count ECUs)"
+                                                },
                                                 onSuccess = { data ->
                                                     val obj = data as? JSONObject ?: return@runNative
                                                     val chassis = obj.optString("chassis")
@@ -1808,6 +1826,10 @@ fun HandosApp(
                                 }
                                 runNative(
                                     "Reading fault codes",
+                                    onSuccessMessage = { data ->
+                                        val count = (data as? JSONArray)?.length() ?: 0
+                                        if (count == 0) "No fault codes found." else "Loaded $count fault code(s)."
+                                    },
                                     onSuccess = { data ->
                                         val arr = data as? JSONArray ?: JSONArray()
                                         dtcs = List(arr.length()) { i ->
@@ -1837,7 +1859,11 @@ fun HandosApp(
                                     statusText = "Demo: cleared all fault codes."
                                     return@OutlinedButton
                                 }
-                                runNative("Clearing fault codes", onSuccess = { dtcs = emptyList() }) {
+                                runNative(
+                                    "Clearing fault codes",
+                                    onSuccessMessage = { data -> "Cleared fault codes across ${data ?: 0} ECU(s)." },
+                                    onSuccess = { dtcs = emptyList() },
+                                ) {
                                     withActiveEndpoint { ep -> HandosBridge.nativeClearDtcs(ep, backupDir) }
                                 }
                             },

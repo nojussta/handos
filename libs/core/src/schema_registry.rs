@@ -66,6 +66,37 @@ impl SchemaRegistry {
         self.schemas.push(schema);
     }
 
+    /// Fetches a compact `<cafd_id>.json` coding schema from `base_url`, validates it, caches it
+    /// into `schemas_dir`, and returns the updated schema count.
+    pub fn fetch_and_cache(
+        schemas_dir: impl AsRef<Path>,
+        cafd_id: &str,
+        base_url: &str,
+    ) -> Result<usize> {
+        let safe_id: String = cafd_id
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        if safe_id.is_empty() {
+            return Err(HandosError::Protocol("empty CAFD ID".to_string()));
+        }
+        let url = format!("{}/{safe_id}.json", base_url.trim_end_matches('/'));
+        let resp = ureq::get(&url)
+            .timeout(std::time::Duration::from_secs(10))
+            .call()
+            .map_err(|e| HandosError::Protocol(format!("failed to fetch schema {url}: {e}")))?;
+        let body = resp
+            .into_string()
+            .map_err(|e| HandosError::Protocol(format!("invalid schema response {url}: {e}")))?;
+        // Validate before persisting to disk.
+        let _: EcuCodingSchema = serde_json::from_str(&body)?;
+        let dir = schemas_dir.as_ref();
+        fs::create_dir_all(dir)?;
+        fs::write(dir.join(format!("{safe_id}.json")), body)?;
+        Ok(Self::load(dir)?.len())
+    }
+
     pub fn len(&self) -> usize {
         self.schemas.len()
     }

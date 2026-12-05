@@ -115,7 +115,18 @@ where
 
     let transport = connect_transport(host)?;
     let backups = BackupManager::new(backup_dir)?;
-    let mut session = HandosSession::new(transport, backups);
+    let mode = if crate::transport::endpoint_uses_hsfz(host) {
+        TransportMode::LiveEnet
+    } else {
+        TransportMode::Simulator
+    };
+    let mut session = HandosSession::with_mode(transport, backups, mode);
+    if let Some(parent) = std::path::Path::new(backup_dir).parent() {
+        let schemas_dir = parent.join("schemas");
+        if let Ok(reg) = crate::schema_registry::SchemaRegistry::load(&schemas_dir) {
+            *session.schema_registry_mut() = reg;
+        }
+    }
     let result = op(&mut session)?;
     *guard = Some(CachedSession {
         host: host.to_string(),
@@ -270,7 +281,9 @@ pub fn read_dtcs_json(host: &str, backup_dir: &str) -> String {
         let info = session.scan_vehicle()?;
         let mut all = Vec::new();
         for ecu in &info.ecus {
-            all.extend(session.read_dtcs(ecu)?);
+            if let Ok(dtcs) = session.read_dtcs(ecu) {
+                all.extend(dtcs);
+            }
         }
         Ok(all)
     });
@@ -280,10 +293,21 @@ pub fn read_dtcs_json(host: &str, backup_dir: &str) -> String {
 pub fn clear_dtcs_json(host: &str, backup_dir: &str) -> String {
     let res = with_session(host, backup_dir, |session| {
         let info = session.scan_vehicle()?;
+        let mut cleared = 0usize;
+        let mut errors = Vec::new();
         for ecu in &info.ecus {
-            session.clear_dtcs(ecu)?;
+            match session.clear_dtcs(ecu) {
+                Ok(()) => cleared += 1,
+                Err(e) => errors.push(format!("{}: {e}", ecu.name)),
+            }
         }
-        Ok(info.ecus.len())
+        if cleared == 0 && !errors.is_empty() {
+            return Err(HandosError::Protocol(format!(
+                "no ECUs accepted fault clear: {}",
+                errors.join(" | ")
+            )));
+        }
+        Ok(cleared)
     });
     to_json_response(res)
 }
@@ -317,6 +341,11 @@ pub fn import_schema_json(schemas_dir: &str, file_name: &str, content: &str) -> 
         let reg = crate::schema_registry::SchemaRegistry::load(dir)?;
         Ok(reg.len())
     })();
+    to_json_response(res)
+}
+
+pub fn fetch_cafd_schema_json(schemas_dir: &str, cafd_id: &str, base_url: &str) -> String {
+    let res = crate::schema_registry::SchemaRegistry::fetch_and_cache(schemas_dir, cafd_id, base_url);
     to_json_response(res)
 }
 

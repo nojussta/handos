@@ -1211,3 +1211,115 @@ fn qnx_head_unit_ssh_client_backs_up_and_uploads_verified_file() {
         .upload_file(&local_bin, "/var/opt/hmi/data/ID5/Plugins/AA/aa_daemon")
         .unwrap();
 }
+
+#[test]
+fn live_enet_reads_uds_dtcs_and_rejects_simulator_only_features() {
+    use handos_core::{
+        BackupManager, DiagnosticFrame, EcuInfo, HandosSession, Transport, TransportMode,
+    };
+
+    struct UdsBus;
+    impl Transport for UdsBus {
+        fn exchange(&mut self, req: &DiagnosticFrame) -> handos_core::Result<DiagnosticFrame> {
+            if req.payload == vec![0x10, 0x03] {
+                return Ok(DiagnosticFrame::diagnostic(0xF4, vec![0x50, 0x03]));
+            }
+            if req.payload == vec![0x14, 0xFF, 0xFF, 0xFF] {
+                return Ok(DiagnosticFrame::diagnostic(0xF4, vec![0x54]));
+            }
+            assert_eq!(req.payload, vec![0x19, 0x02, 0x0D]);
+            // 59 02 <mask> + one DTC (930601, status 0x09)
+            Ok(DiagnosticFrame::diagnostic(
+                0xF4,
+                vec![0x59, 0x02, 0xFF, 0x93, 0x06, 0x01, 0x09],
+            ))
+        }
+        fn endpoint(&self) -> &str {
+            "mock-uds"
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let backups = BackupManager::new(dir.path()).unwrap();
+    let mut s = HandosSession::with_mode(UdsBus, backups, TransportMode::LiveEnet);
+    let ecu = EcuInfo {
+        address: 0x12,
+        name: "DME".to_string(),
+        description: String::new(),
+        coding_index: String::new(),
+    };
+    let dtcs = s.read_dtcs(&ecu).unwrap();
+    assert_eq!(dtcs.len(), 1);
+    assert_eq!(dtcs[0].code, "930601");
+    assert!(dtcs[0].active);
+    s.clear_dtcs(&ecu).unwrap();
+    assert!(s.read_live_telemetry().is_err());
+}
+
+#[test]
+fn live_enet_reads_svk_cafd_safely_and_refuses_kwp_coding() {
+    use handos_core::{
+        BackupManager, DiagnosticFrame, EcuInfo, HandosSession, Transport, TransportMode,
+    };
+
+    struct SvkBus;
+    impl Transport for SvkBus {
+        fn exchange(&mut self, req: &DiagnosticFrame) -> handos_core::Result<DiagnosticFrame> {
+            // Never allow KWP 0x21 / 0x3B on LiveEnet
+            assert_ne!(req.payload[0], 0x21);
+            assert_ne!(req.payload[0], 0x3B);
+            assert_ne!(req.payload[0], 0x2E);
+            // UDS 0x22 0xF1 0x01 (SVK) with a CAFD entry: 05 00 00 07 94 011 046 002
+            if req.payload == vec![0x22, 0xF1, 0x01] {
+                return Ok(DiagnosticFrame::diagnostic(
+                    0xF4,
+                    vec![
+                        0x62, 0xF1, 0x01, 0x01, 0x05, 0x00, 0x00, 0x07, 0x94, 0x11, 0x46, 0x02,
+                    ],
+                ));
+            }
+            Ok(DiagnosticFrame::diagnostic(0xF4, vec![0x7F, req.payload[0], 0x31]))
+        }
+        fn endpoint(&self) -> &str {
+            "mock-svk"
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let backups = BackupManager::new(dir.path()).unwrap();
+    let mut s = HandosSession::with_mode(SvkBus, backups, TransportMode::LiveEnet);
+    let ecu = EcuInfo {
+        address: 0x40,
+        name: "FEM_BODY".to_string(),
+        description: String::new(),
+        coding_index: "FEM_BODY_LIVE".to_string(),
+    };
+    let fw = s.read_ecu_firmware(&ecu).unwrap();
+    assert!(fw.contains("CAFD_00000794_017_070_002"), "fw={fw}");
+
+    let err = s.read_ecu_coding(&ecu).unwrap_err().to_string();
+    assert!(err.contains("CAFD_00000794_017_070_002"), "err={err}");
+}
+
+#[test]
+fn scan_vehicle_returns_connection_error_when_socket_breaks() {
+    use handos_core::{BackupManager, DiagnosticFrame, HandosError, HandosSession, Transport, TransportMode};
+
+    struct DeadBus;
+    impl Transport for DeadBus {
+        fn exchange(&mut self, _req: &DiagnosticFrame) -> handos_core::Result<DiagnosticFrame> {
+            Err(HandosError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "Broken pipe",
+            )))
+        }
+        fn endpoint(&self) -> &str {
+            "192.168.4.1:6801"
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let backups = BackupManager::new(dir.path()).unwrap();
+    let mut s = HandosSession::with_mode(DeadBus, backups, TransportMode::LiveEnet);
+    assert!(matches!(s.scan_vehicle(), Err(HandosError::Connection { .. })));
+}
