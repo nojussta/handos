@@ -56,14 +56,16 @@ jobs:
         env:
           ANDROID_VERSION_NAME: 0.0.0-debug.${{ github.run_number }}
           ANDROID_VERSION_CODE: ${{ github.run_number }}
-        run: gradle assembleDebug --console=plain --build-cache -Pandroid.injected.build.abi=arm64-v8a
+        run: gradle assembleDebug --console=plain --build-cache
 
       - name: Name APK after branch and commit
         id: name
         run: |
           BRANCH="$(echo "${GITHUB_REF_NAME}" | tr '/' '-')"
           OUT="handos-debug-${BRANCH}-${GITHUB_SHA::7}.apk"
-          cp apps/android/app/build/outputs/apk/debug/app-debug.apk "$OUT"
+          APK="$(find apps/android/app/build/outputs/apk/debug -name "*.apk" | head -n 1)"
+          test -n "$APK"
+          cp "$APK" "$OUT"
           echo "apk=$OUT" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
