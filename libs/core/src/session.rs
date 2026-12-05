@@ -183,7 +183,12 @@ impl<T: Transport> HandosSession<T> {
                         } else {
                             p
                         };
-                        bytes.first().map(|&b| (b as f32) * 0.1)
+                        bytes
+                            .first()
+                            .map(|&b| (b as f32) * 0.1)
+                            // The DID is not a voltage on every ECU (F22 returns 0); ignore
+                            // implausible readings instead of reporting e.g. 0.00V.
+                            .filter(|v| (6.0..=20.0).contains(v))
                     })
             })
             .unwrap_or(12.6);
