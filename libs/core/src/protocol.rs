@@ -176,6 +176,10 @@ impl DiagnosticFrame {
                             hex_dump(&body)
                         )));
                     }
+                    // UDS/KWP "responsePending" (7F <sid> 78): the real answer follows.
+                    if body.len() == 5 && body[2] == sid::NEGATIVE_RESPONSE && body[4] == 0x78 {
+                        continue;
+                    }
                     return Ok(Self {
                         payload_type: PayloadType::Diagnostic,
                         source: body[0],
@@ -284,5 +288,36 @@ mod hsfz_tests {
         let mut err: &[u8] = &[0, 0, 0, 0, 0, 0x42];
         let e = DiagnosticFrame::read_hsfz(&mut err).unwrap_err().to_string();
         assert!(e.contains("incorrect format"), "{e}");
+    }
+
+    /// Bytes captured from a real MHD ENET adapter on a 2019 M240i (F22).
+    #[test]
+    fn hsfz_real_capture_vin_with_ack_and_response_pending() {
+        let capture: Vec<u8> = vec![
+            0x00, 0x00, 0x00, 0x05, 0x00, 0x02, 0xF4, 0x12, 0x22, 0xF1, 0x90, // ack
+            0x00, 0x00, 0x00, 0x05, 0x00, 0x01, 0x12, 0xF4, 0x7F, 0x22, 0x78, // pending
+            0x00, 0x00, 0x00, 0x16, 0x00, 0x01, 0x12, 0xF4, 0x62, 0xF1, 0x90, // VIN
+            0x57, 0x42, 0x41, 0x32, 0x4A, 0x35, 0x43, 0x30, 0x32, 0x4C, 0x37, 0x45, 0x30, 0x31,
+            0x39, 0x31, 0x36,
+        ];
+        let mut r: &[u8] = &capture;
+        let f = DiagnosticFrame::read_hsfz(&mut r).unwrap();
+        assert_eq!((f.source, f.target), (0x12, 0xF4));
+        assert_eq!(&f.payload[..3], &[0x62, 0xF1, 0x90]);
+        assert_eq!(&f.payload[3..], b"WBA2J5C02L7E01916");
+    }
+
+    #[test]
+    fn hsfz_real_capture_kwp_not_supported_is_negative_response() {
+        let capture: Vec<u8> = vec![
+            0x00, 0x00, 0x00, 0x04, 0x00, 0x02, 0xF4, 0x12, 0x1A, 0x80, // ack
+            0x00, 0x00, 0x00, 0x05, 0x00, 0x01, 0x12, 0xF4, 0x7F, 0x1A, 0x11,
+        ];
+        let mut r: &[u8] = &capture;
+        let f = DiagnosticFrame::read_hsfz(&mut r).unwrap();
+        assert!(matches!(
+            f.check_positive("DME", sid::READ_ECU_ID),
+            Err(HandosError::NegativeResponse { nrc: 0x11, .. })
+        ));
     }
 }
