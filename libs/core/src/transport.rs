@@ -186,11 +186,27 @@ impl Transport for MhdWifiTransport {
         self.stream.write_all(&tx)?;
         self.stream.flush()?;
         DiagnosticFrame::read_from(&mut self.stream).map_err(|e| match e {
-            HandosError::Protocol(msg) => HandosError::Protocol(format!(
-                "{msg}; endpoint={}; sent: {}",
-                self.endpoint,
-                crate::protocol::hex_dump(&tx)
-            )),
+            HandosError::Protocol(msg) => {
+                // Capture whatever else the adapter sent so the real wire format can be identified.
+                let mut extra = Vec::new();
+                let _ = self
+                    .stream
+                    .set_read_timeout(Some(Duration::from_millis(800)));
+                let mut buf = [0u8; 256];
+                while extra.len() < 256 {
+                    match self.stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => extra.extend_from_slice(&buf[..n]),
+                    }
+                }
+                HandosError::Protocol(format!(
+                    "{msg}; endpoint={}; sent: {}; trailing {} bytes: {}",
+                    self.endpoint,
+                    crate::protocol::hex_dump(&tx),
+                    extra.len(),
+                    crate::protocol::hex_dump(&extra)
+                ))
+            }
             other => other,
         })
     }
