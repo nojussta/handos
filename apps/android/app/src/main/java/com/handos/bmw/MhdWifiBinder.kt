@@ -96,33 +96,72 @@ object MhdWifiBinder {
         } ?: ethNetworks.firstOrNull()
     }
 
+    fun findEthernetInterface(): Pair<String, Inet4Address>? {
+        val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
+        var fallback: Pair<String, Inet4Address>? = null
+        while (ifaces.hasMoreElements()) {
+            val iface = ifaces.nextElement()
+            if (!iface.isUp || iface.isLoopback) continue
+            val isEth = iface.name.startsWith("eth") ||
+                iface.name.startsWith("usb") ||
+                iface.name.startsWith("en")
+            if (!isEth) continue
+            for (ia in iface.interfaceAddresses) {
+                val addr = ia.address as? Inet4Address ?: continue
+                if (addr.isLinkLocalAddress) {
+                    return iface.name to addr
+                }
+                if (fallback == null) {
+                    fallback = iface.name to addr
+                }
+            }
+        }
+        return fallback
+    }
+
     fun bindProcessToEthernet(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val ethNetwork = findEthernetNetwork(context)
         return if (ethNetwork != null) {
             cm.bindProcessToNetwork(ethNetwork)
         } else {
+            // Tethered eth0 has no ConnectivityManager Network; clear any WiFi binding so
+            // sockets route via the tethered interface's local subnet.
+            cm.bindProcessToNetwork(null)
             false
         }
     }
 
     /**
-     * Sends BMW ZGW_SEARCH (UDP 6811) over the Ethernet network to discover the car's IP and VIN.
+     * Sends BMW ZGW_SEARCH (UDP 6811) over the Ethernet network (or tethered eth* interface)
+     * to discover the car's IP and VIN.
      * Returns (hostPort, vinOrNull), e.g. ("169.254.28.38:6801", "WBA2J5C02L7E01916").
      */
     fun discoverEnetZgw(network: Network?, timeoutMs: Int = 1200): Pair<String, String?>? {
-        val cmTargetHosts = listOf("169.254.255.255", "255.255.255.255")
+        val targetBroadcasts = linkedSetOf("169.254.255.255", "255.255.255.255")
         val zgwReq = byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x00, 0x11)
-        val localBindAddr: InetAddress? = if (network == null) {
+        var localBindAddr: InetAddress? = null
+
+        if (network == null) {
             runCatching {
-                NetworkInterface.getNetworkInterfaces()?.toList()
-                    ?.filter { it.isUp && !it.isLoopback }
-                    ?.flatMap { it.interfaceAddresses }
-                    ?.mapNotNull { it.address as? Inet4Address }
-                    ?.firstOrNull { it.isLinkLocalAddress }
-            }.getOrNull()
-        } else {
-            null
+                val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                val ethIfaces = ifaces.filter {
+                    it.isUp && !it.isLoopback && (
+                        it.name.startsWith("eth") ||
+                            it.name.startsWith("usb") ||
+                            it.name.startsWith("en")
+                        )
+                }
+                for (iface in ethIfaces) {
+                    for (ia in iface.interfaceAddresses) {
+                        val addr = ia.address as? Inet4Address ?: continue
+                        if (localBindAddr == null || addr.isLinkLocalAddress) {
+                            localBindAddr = addr
+                        }
+                        ia.broadcast?.hostAddress?.let { targetBroadcasts.add(it) }
+                    }
+                }
+            }
         }
 
         return runCatching {
@@ -135,7 +174,7 @@ object MhdWifiBinder {
                 sock.broadcast = true
                 sock.soTimeout = timeoutMs
                 network?.bindSocket(sock)
-                for (bcast in cmTargetHosts) {
+                for (bcast in targetBroadcasts) {
                     val pkt = DatagramPacket(zgwReq, zgwReq.size, InetAddress.getByName(bcast), 6811)
                     runCatching { sock.send(pkt) }
                 }

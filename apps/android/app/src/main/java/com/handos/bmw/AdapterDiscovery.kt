@@ -88,7 +88,12 @@ object AdapterDiscovery {
         }
 
         val ethNetwork = MhdWifiBinder.findEthernetNetwork(context)
-        val enetDiscovered = MhdWifiBinder.discoverEnetZgw(ethNetwork)
+        val ethIface = MhdWifiBinder.findEthernetInterface()
+        val enetDiscovered = if (ethNetwork != null || ethIface != null) {
+            MhdWifiBinder.discoverEnetZgw(ethNetwork)
+        } else {
+            null
+        }
         val enetAdapters = if (enetDiscovered != null) {
             val (hostPort, vin) = enetDiscovered
             listOf(
@@ -102,13 +107,14 @@ object AdapterDiscovery {
                     needsPermission = false,
                 )
             )
-        } else if (ethNetwork != null) {
+        } else if (ethNetwork != null || ethIface != null) {
+            val ifaceLabel = ethIface?.let { "${it.first} (${it.second.hostAddress})" } ?: "eth"
             listOf(
                 DetectedAdapter(
                     id = "enet:eth",
                     kind = AdapterKind.ENET_ETH,
                     name = "ENET (RJ45 Ethernet)",
-                    detail = "Adapter connected (no ZGW reply — check ignition)",
+                    detail = "$ifaceLabel connected (no ZGW reply — check ignition)",
                     endpoint = "169.254.28.38:6801",
                     isReady = false,
                     needsPermission = false,
