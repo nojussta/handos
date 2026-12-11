@@ -8,6 +8,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 enum class AdapterKind {
+    ENET_ETH,
     MHD_WIFI,
     KDCAN_USB,
 }
@@ -86,6 +87,37 @@ object AdapterDiscovery {
             )
         }
 
-        mhdAdapters + kdcanAdapters
+        val ethNetwork = MhdWifiBinder.findEthernetNetwork(context)
+        val enetDiscovered = MhdWifiBinder.discoverEnetZgw(ethNetwork)
+        val enetAdapters = if (enetDiscovered != null) {
+            val (hostPort, vin) = enetDiscovered
+            listOf(
+                DetectedAdapter(
+                    id = "enet:$hostPort",
+                    kind = AdapterKind.ENET_ETH,
+                    name = "ENET (RJ45 Ethernet)",
+                    detail = if (vin != null) "$hostPort (VIN $vin)" else "$hostPort (ZGW reachable)",
+                    endpoint = hostPort,
+                    isReady = true,
+                    needsPermission = false,
+                )
+            )
+        } else if (ethNetwork != null) {
+            listOf(
+                DetectedAdapter(
+                    id = "enet:eth",
+                    kind = AdapterKind.ENET_ETH,
+                    name = "ENET (RJ45 Ethernet)",
+                    detail = "Adapter connected (no ZGW reply — check ignition)",
+                    endpoint = "169.254.28.38:6801",
+                    isReady = false,
+                    needsPermission = false,
+                )
+            )
+        } else {
+            emptyList()
+        }
+
+        enetAdapters + mhdAdapters + kdcanAdapters
     }
 }

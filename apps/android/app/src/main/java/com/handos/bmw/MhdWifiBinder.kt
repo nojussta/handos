@@ -4,8 +4,12 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 
 /**
@@ -75,6 +79,80 @@ object MhdWifiBinder {
         } else {
             false
         }
+    }
+
+    fun findEthernetNetwork(context: Context): Network? {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val ethNetworks = cm.allNetworks.filter { network ->
+            val caps = cm.getNetworkCapabilities(network)
+            caps != null && (
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)
+                )
+        }
+        return ethNetworks.firstOrNull { net ->
+            val lp = cm.getLinkProperties(net)
+            lp?.linkAddresses?.any { (it.address as? Inet4Address)?.isLinkLocalAddress == true } == true
+        } ?: ethNetworks.firstOrNull()
+    }
+
+    fun bindProcessToEthernet(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val ethNetwork = findEthernetNetwork(context)
+        return if (ethNetwork != null) {
+            cm.bindProcessToNetwork(ethNetwork)
+        } else {
+            false
+        }
+    }
+
+    /**
+     * Sends BMW ZGW_SEARCH (UDP 6811) over the Ethernet network to discover the car's IP and VIN.
+     * Returns (hostPort, vinOrNull), e.g. ("169.254.28.38:6801", "WBA2J5C02L7E01916").
+     */
+    fun discoverEnetZgw(network: Network?, timeoutMs: Int = 1200): Pair<String, String?>? {
+        val cmTargetHosts = listOf("169.254.255.255", "255.255.255.255")
+        val zgwReq = byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x00, 0x11)
+        val localBindAddr: InetAddress? = if (network == null) {
+            runCatching {
+                NetworkInterface.getNetworkInterfaces()?.toList()
+                    ?.filter { it.isUp && !it.isLoopback }
+                    ?.flatMap { it.interfaceAddresses }
+                    ?.mapNotNull { it.address as? Inet4Address }
+                    ?.firstOrNull { it.isLinkLocalAddress }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        return runCatching {
+            val socket = if (localBindAddr != null) {
+                DatagramSocket(0, localBindAddr)
+            } else {
+                DatagramSocket()
+            }
+            socket.use { sock ->
+                sock.broadcast = true
+                sock.soTimeout = timeoutMs
+                network?.bindSocket(sock)
+                for (bcast in cmTargetHosts) {
+                    val pkt = DatagramPacket(zgwReq, zgwReq.size, InetAddress.getByName(bcast), 6811)
+                    runCatching { sock.send(pkt) }
+                }
+                val buf = ByteArray(1024)
+                val reply = DatagramPacket(buf, buf.size)
+                sock.receive(reply)
+                val ip = reply.address?.hostAddress ?: return@use null
+                val text = String(reply.data, 0, reply.length, Charsets.US_ASCII)
+                val vinIdx = text.indexOf("BMWVIN")
+                val vin = if (vinIdx >= 0 && text.length >= vinIdx + 23) {
+                    text.substring(vinIdx + 6, vinIdx + 23)
+                } else {
+                    null
+                }
+                "$ip:6801" to vin
+            }
+        }.getOrNull()
     }
 
     fun clearBinding(context: Context) {
