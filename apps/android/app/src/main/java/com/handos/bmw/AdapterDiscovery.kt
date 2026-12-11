@@ -89,8 +89,11 @@ object AdapterDiscovery {
 
         val ethNetwork = MhdWifiBinder.findEthernetNetwork(context)
         val ethIface = MhdWifiBinder.findEthernetInterface()
-        val enetDiscovered = if (ethNetwork != null || ethIface != null) {
+        val enetDiscovered: Pair<String, String?>? = if (ethNetwork != null || ethIface != null) {
             MhdWifiBinder.discoverEnetZgw(ethNetwork)
+                ?: ethIface?.second?.let { localIp ->
+                    MhdWifiBinder.probeEnetSubnet(localIp)?.let { it to null }
+                }
         } else {
             null
         }

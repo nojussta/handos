@@ -4,6 +4,10 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -192,6 +196,40 @@ object MhdWifiBinder {
                 "$ip:6801" to vin
             }
         }.getOrNull()
+    }
+
+    /**
+     * Scans the /24 subnet of [localAddr] for a BMW HSFZ/ENET gateway listening on TCP [port].
+     * Used when UDP ZGW_SEARCH is blocked or unanswered on tethered Android Ethernet (e.g. 10.x.x.x).
+     */
+    suspend fun probeEnetSubnet(
+        localAddr: Inet4Address,
+        port: Int = 6801,
+        timeoutMs: Int = 350,
+    ): String? = coroutineScope {
+        val bytes = localAddr.address
+        val prefix = "${bytes[0].toInt() and 0xFF}.${bytes[1].toInt() and 0xFF}.${bytes[2].toInt() and 0xFF}"
+        val selfOctet = bytes[3].toInt() and 0xFF
+        val candidates = (1..254).filter { it != selfOctet }.map { "$prefix.$it" }
+
+        // Probe in 4 batches of ~64 concurrent sockets so we stay well within FD limits.
+        for (chunk in candidates.chunked(64)) {
+            val hit = chunk.map { ip ->
+                async(Dispatchers.IO) {
+                    val ok = try {
+                        Socket().use { s ->
+                            s.connect(InetSocketAddress(ip, port), timeoutMs)
+                            true
+                        }
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (ok) "$ip:$port" else null
+                }
+            }.awaitAll().firstOrNull { it != null }
+            if (hit != null) return@coroutineScope hit
+        }
+        null
     }
 
     fun clearBinding(context: Context) {
