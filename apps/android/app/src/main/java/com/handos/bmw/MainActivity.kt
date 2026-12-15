@@ -588,6 +588,12 @@ fun HandosApp(
         selectedAdapterId = adapter.id
         showManualEndpoint = false
         when (adapter.kind) {
+            AdapterKind.ENET_ETH -> {
+                adapterMode = "enet_eth"
+                if (adapter.endpoint.isNotBlank()) host = adapter.endpoint
+                MhdWifiBinder.bindProcessToEthernet(context)
+                statusText = "Selected ${adapter.name} (${adapter.detail})."
+            }
             AdapterKind.MHD_WIFI -> {
                 adapterMode = "mhd_wifi"
                 host = adapter.endpoint
@@ -622,6 +628,10 @@ fun HandosApp(
             if (chosen != null) {
                 selectedAdapterId = chosen.id
                 when (chosen.kind) {
+                    AdapterKind.ENET_ETH -> {
+                        adapterMode = "enet_eth"
+                        if (chosen.endpoint.isNotBlank()) host = chosen.endpoint
+                    }
                     AdapterKind.MHD_WIFI -> {
                         adapterMode = "mhd_wifi"
                         host = chosen.endpoint
@@ -669,8 +679,9 @@ fun HandosApp(
         ContextCompat.registerReceiver(context, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val wifiRequest = NetworkRequest.Builder()
+        val networkRequest = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
             .build()
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
@@ -680,7 +691,7 @@ fun HandosApp(
                 refreshAdapters(autoSelect = true)
             }
         }
-        cm?.registerNetworkCallback(wifiRequest, networkCallback)
+        cm?.registerNetworkCallback(networkRequest, networkCallback)
 
         onDispose {
             runCatching { context.unregisterReceiver(usbReceiver) }
@@ -694,6 +705,10 @@ fun HandosApp(
             return KdcanUsbManager.withKdcanEndpoint(context, activeAdapter?.endpoint) { ep ->
                 block(ep)
             }
+        }
+        if (adapterMode == "enet_eth") {
+            MhdWifiBinder.bindProcessToEthernet(context)
+            return block(host)
         }
         onBindWifi()
         return block(host)
@@ -1115,7 +1130,11 @@ fun HandosApp(
                                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                                     ) {
                                                         Icon(
-                                                            imageVector = if (adapter.kind == AdapterKind.MHD_WIFI) Icons.Rounded.Wifi else Icons.Rounded.Usb,
+                                                            imageVector = when (adapter.kind) {
+                                                AdapterKind.ENET_ETH -> Icons.Rounded.Usb
+                                                AdapterKind.MHD_WIFI -> Icons.Rounded.Wifi
+                                                AdapterKind.KDCAN_USB -> Icons.Rounded.Usb
+                                            },
                                                             contentDescription = null,
                                                             tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                                         )
@@ -1201,6 +1220,8 @@ fun HandosApp(
                                                     return@Button
                                                 }
                                                 refreshAdapters(autoSelect = false)
+                                            } else if (adapterMode == "enet_eth") {
+                                                MhdWifiBinder.bindProcessToEthernet(context)
                                             } else {
                                                 onBindWifi()
                                             }

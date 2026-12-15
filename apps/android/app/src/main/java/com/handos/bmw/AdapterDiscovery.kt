@@ -8,6 +8,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 enum class AdapterKind {
+    ENET_ETH,
     MHD_WIFI,
     KDCAN_USB,
 }
@@ -86,6 +87,46 @@ object AdapterDiscovery {
             )
         }
 
-        mhdAdapters + kdcanAdapters
+        val ethNetwork = MhdWifiBinder.findEthernetNetwork(context)
+        val ethIface = MhdWifiBinder.findEthernetInterface()
+        val enetDiscovered: Pair<String, String?>? = if (ethNetwork != null || ethIface != null) {
+            MhdWifiBinder.discoverEnetZgw(ethNetwork)
+                ?: ethIface?.second?.let { localIp ->
+                    MhdWifiBinder.probeEnetSubnet(localIp)?.let { it to null }
+                }
+        } else {
+            null
+        }
+        val enetAdapters = if (enetDiscovered != null) {
+            val (hostPort, vin) = enetDiscovered
+            listOf(
+                DetectedAdapter(
+                    id = "enet:$hostPort",
+                    kind = AdapterKind.ENET_ETH,
+                    name = "ENET (RJ45 Ethernet)",
+                    detail = if (vin != null) "$hostPort (VIN $vin)" else "$hostPort (ZGW reachable)",
+                    endpoint = hostPort,
+                    isReady = true,
+                    needsPermission = false,
+                )
+            )
+        } else if (ethNetwork != null || ethIface != null) {
+            val ifaceLabel = ethIface?.let { "${it.first} (${it.second.hostAddress})" } ?: "eth"
+            listOf(
+                DetectedAdapter(
+                    id = "enet:eth",
+                    kind = AdapterKind.ENET_ETH,
+                    name = "ENET (RJ45 Ethernet)",
+                    detail = "$ifaceLabel connected (no ZGW reply — check ignition)",
+                    endpoint = "169.254.28.38:6801",
+                    isReady = false,
+                    needsPermission = false,
+                )
+            )
+        } else {
+            emptyList()
+        }
+
+        enetAdapters + mhdAdapters + kdcanAdapters
     }
 }

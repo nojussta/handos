@@ -47,6 +47,7 @@ data class NbtOpDialogState(
 private fun detectCarNetwork(context: Context): CarNetwork? {
     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     if (cm != null) {
+        var fallbackNetwork: CarNetwork? = null
         for (network in cm.allNetworks) {
             val caps = cm.getNetworkCapabilities(network) ?: continue
             if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) &&
@@ -55,24 +56,48 @@ private fun detectCarNetwork(context: Context): CarNetwork? {
                 continue
             }
             val lp = cm.getLinkProperties(network) ?: continue
+            val ifaceName = lp.interfaceName ?: "eth0"
+            val handle = network.networkHandle.toULong()
             for (la in lp.linkAddresses) {
                 val addr = la.address as? Inet4Address ?: continue
                 if (addr.isLinkLocalAddress) {
                     return CarNetwork(
-                        handle = network.networkHandle.toULong(),
-                        interfaceName = lp.interfaceName ?: "eth0",
+                        handle = handle,
+                        interfaceName = ifaceName,
+                        address = addr.hostAddress ?: continue,
+                        prefix = la.prefixLength.toUByte(),
+                    )
+                }
+                if (fallbackNetwork == null) {
+                    fallbackNetwork = CarNetwork(
+                        handle = handle,
+                        interfaceName = ifaceName,
                         address = addr.hostAddress ?: continue,
                         prefix = la.prefixLength.toUByte(),
                     )
                 }
             }
+            if (fallbackNetwork == null) {
+                fallbackNetwork = CarNetwork(
+                    handle = handle,
+                    interfaceName = ifaceName,
+                    address = "0.0.0.0",
+                    prefix = 16.toUByte(),
+                )
+            }
         }
+        if (fallbackNetwork != null) return fallbackNetwork
     }
 
     val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
+    var fallbackIface: CarNetwork? = null
     while (ifaces.hasMoreElements()) {
         val iface = ifaces.nextElement()
         if (!iface.isUp || iface.isLoopback) continue
+        val isUsbOrEth = iface.name.startsWith("eth") ||
+            iface.name.startsWith("usb") ||
+            iface.name.startsWith("rndis") ||
+            iface.name.startsWith("en")
         for (ia in iface.interfaceAddresses) {
             val addr = ia.address as? Inet4Address ?: continue
             if (addr.isLinkLocalAddress) {
@@ -83,9 +108,25 @@ private fun detectCarNetwork(context: Context): CarNetwork? {
                     prefix = ia.networkPrefixLength.toUShort().toUByte(),
                 )
             }
+            if (isUsbOrEth && fallbackIface == null) {
+                fallbackIface = CarNetwork(
+                    handle = null,
+                    interfaceName = iface.name,
+                    address = addr.hostAddress ?: continue,
+                    prefix = ia.networkPrefixLength.toUShort().toUByte(),
+                )
+            }
+        }
+        if (isUsbOrEth && fallbackIface == null) {
+            fallbackIface = CarNetwork(
+                handle = null,
+                interfaceName = iface.name,
+                address = "0.0.0.0",
+                prefix = 16.toUByte(),
+            )
         }
     }
-    return null
+    return fallbackIface
 }
 
 data class IdriveDeckAppUi(
