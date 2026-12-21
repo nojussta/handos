@@ -16,7 +16,7 @@ pub const BAVARIAN_SSH_ANDROID_APK_URL: &str =
     "https://ssh.bavarian-aa.uk/downloads/bavarian-ssh-client-android.apk";
 pub const IDRVEDECK_REPO_URL: &str = "https://github.com/inotbarnacle/iDriveDeck";
 pub const IDRVEDECK_RELEASE_URL: &str =
-    "https://github.com/inotbarnacle/iDriveDeck/releases/tag/installer-v0.7.19";
+    "https://github.com/inotbarnacle/iDriveDeck/releases/tag/installer-v0.8.1";
 pub const IDRVEDECK_PACKAGES_BASE_URL: &str =
     "https://raw.githubusercontent.com/inotbarnacle/iDriveDeck/main/packages";
 
